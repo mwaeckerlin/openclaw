@@ -62,6 +62,20 @@ normalize_provider_models() {
 
 normalize_provider_models ~/.openclaw/openclaw.json.rendered
 
+# shown_url <address> prints the address for the log without user, password,
+# query and fragment, which can carry a credential
+shown_url() {
+  node -e '
+    try {
+      const url = new URL(process.argv[1]);
+      if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error();
+      url.username = ""; url.password = ""; url.search = ""; url.hash = "";
+      console.log(url.href);
+    } catch {
+      console.log("(an address that is no http or https URL)");
+    }' "$1"
+}
+
 echo "==== Configuring OpenClaw ===="
 # Unset/true renders openclaw.json from the environment on every start; false keeps the file on the volume.
 _overwrite_config="${OVERWRITE_CONFIG:-true}"
@@ -139,7 +153,7 @@ if [ -n "$_litellm_url" ] && { [ -n "$_litellm_key" ] || [ -n "$LITELLM_BASE_URL
       echo "  Agent model options synchronized from LiteLLM provider list ($agent_model_count entries)"
     fi
   else
-    echo "WARN: Could not discover LiteLLM models from $_litellm_url (continuing with configured/default list)" >&2
+    echo "WARN: Could not discover LiteLLM models from $(shown_url "$_litellm_url") (continuing with configured/default list)" >&2
   fi
 fi
 
@@ -203,7 +217,7 @@ if [ -n "$OPENAI_API_KEY" ] && [ -z "$OPENCLAW_OPENAI_MODELS_JSON" ]; then
       echo "  Agent model options synchronized from OpenAI provider list ($agent_model_count entries)"
     fi
   else
-    echo "WARN: Could not discover OpenAI models from $_openai_url (continuing with configured/default list)" >&2
+    echo "WARN: Could not discover OpenAI models from $(shown_url "$_openai_url") (continuing with configured/default list)" >&2
   fi
 fi
 

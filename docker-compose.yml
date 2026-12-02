@@ -43,6 +43,23 @@ services:
       LITELLM_API_KEY:
       LITELLM_URL:
       LITELLM_BASE_URL:
+      # where the operator signs in again to the subscription models of
+      # LiteLLM (litellm-mysubs), such as https://litellm.example.org/mysubs:
+      # a tab of the Control UI, and a note in the chat when a model whose
+      # name starts with OPENCLAW_SUBSCRIPTION_MODEL_PREFIX (default mysubs/)
+      # fails; OPENCLAW_CONTROL_UI_CUSTOM_PLUGINS (default true with the URL)
+      # lets the Control UI show the tab's page
+      LITELLM_SUBSCRIPTION_LOGIN_URL:
+      OPENCLAW_SUBSCRIPTION_MODEL_PREFIX:
+      OPENCLAW_CONTROL_UI_CUSTOM_PLUGINS:
+      # alerts of Grafana or Alertmanager into the chat without an agent run:
+      # POST OPENCLAW_ALERT_PATH (default /alerts) with
+      # Authorization: Bearer <OPENCLAW_ALERT_TOKEN>, best as the Docker secret
+      # openclaw_alert_token; the chat of OPENCLAW_ALERT_SESSION_KEY (default
+      # agent:main:main) shows them
+      OPENCLAW_ALERT_TOKEN:
+      OPENCLAW_ALERT_PATH:
+      OPENCLAW_ALERT_SESSION_KEY:
       # Agent defaults
       OPENCLAW_PRIMARY_MODEL:
       # models of images, of the compaction summary and of the sub-agents,
@@ -143,6 +160,15 @@ services:
       OPENCLAW_COMMANDS_NATIVE:
       OPENCLAW_COMMANDS_NATIVE_SKILLS:
       OPENCLAW_COMMANDS_RESTART:
+      # the webhooks of OpenClaw (/hooks/wake, /hooks/agent), switched on by
+      # OPENCLAW_HOOKS_TOKEN (best as the Docker secret openclaw_hooks_token),
+      # beside the internal hooks below
+      OPENCLAW_HOOKS_TOKEN:
+      OPENCLAW_HOOKS_ENABLED:
+      OPENCLAW_HOOKS_PATH:
+      OPENCLAW_HOOKS_ALLOWED_AGENT_IDS_JSON:
+      OPENCLAW_HOOKS_ALLOW_REQUEST_SESSION_KEY:
+      OPENCLAW_HOOKS_MAPPINGS_JSON:
       OPENCLAW_HOOKS_INTERNAL_ENABLED:
       OPENCLAW_HOOKS_COMMAND_LOGGER_ENABLED:
       OPENCLAW_HOOKS_SESSION_MEMORY_ENABLED:
@@ -209,6 +235,17 @@ services:
       OPENCLAW_GATEWAY_BIND:
       OPENCLAW_GATEWAY_INTERNAL_PORT:
       OPENCLAW_GATEWAY_AUTH_MODE:
+      # sign-in through a reverse proxy with OPENCLAW_GATEWAY_AUTH_MODE
+      # trusted-proxy (README, OIDC Sign-in); the password stands in for the
+      # token of the callers inside the gateway
+      OPENCLAW_GATEWAY_PASSWORD:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_USER_HEADER:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_REQUIRED_HEADERS_JSON:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_LOOPBACK:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE_SCOPES_JSON:
+      OPENCLAW_GATEWAY_AUTH_IDENTITY_SCOPES_JSON:
       OPENCLAW_CONTROL_UI_ENABLED:
       OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK:
       OPENCLAW_ALLOWED_ORIGINS_JSON:
@@ -239,6 +276,26 @@ services:
     networks:
       - gateway-sandbox
       - gateway-mcp-gateway
+      - gateway-alert-relay # never gateway-grafana: the relay alone stands there
+
+  openclaw-alert-relay:
+    # the only container in the network gateway-grafana: Grafana and
+    # Alertmanager post to http://openclaw-alert-relay:8080/alerts, the relay
+    # forwards that one address to the gateway and answers every other with 404
+    image: mwaeckerlin/openclaw:alert-relay
+    build:
+      context: .
+      dockerfile: Dockerfile.alert-relay
+    environment:
+      # the path of the gateway's alert route; an empty value means the
+      # default there as well
+      OPENCLAW_ALERT_PATH: ${OPENCLAW_ALERT_PATH:-/alerts}
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    networks:
+      - gateway-grafana
+      - gateway-alert-relay
 
   openclaw-sandbox:
     image: mwaeckerlin/openclaw:sandbox
@@ -253,6 +310,10 @@ services:
       DOCKER_HOST: tcp://openclaw-dind:2375
       OPENCLAW_MCP_GATEWAY_URL: http://openclaw-mcp-gateway:4000
       MCP_GITHUB_URL: http://mcp-github:4000
+      # where the sandbox reaches the Gitea and the GitLab MCP server, such as
+      # http://mcp-gitea:4000; each one empty: no such server for the agent
+      MCP_GITEA_URL:
+      MCP_GITLAB_URL:
       # the central OpenCode server development tasks are delegated to,
       # e.g. http://opencode:4096; empty: no delegation
       OPENCLAW_OPENCODE_URL:
@@ -352,6 +413,13 @@ networks:
   sandbox-mcp-gateway:
   sandbox-mcp-github:
   sandbox-opencode-gateway:
+  # Grafana or Alertmanager joins this network (<project>_gateway-grafana) to
+  # reach http://openclaw-alert-relay:8080/alerts; nothing else of this stack
+  # is on it
+  gateway-grafana:
+  # the relay and the gateway, nothing else
+  gateway-alert-relay:
+    internal: true
 
 volumes:
   openclaw-config:

@@ -49,6 +49,14 @@ if [ -n "${MCP_GITHUB_URL}" ]; then
   echo "==== Setting MCP GitHub URL ===="
   echo "MCP_GITHUB_URL=${MCP_GITHUB_URL}" >> /etc/environment
 fi
+if [ -n "${MCP_GITEA_URL}" ]; then
+  echo "==== Setting MCP Gitea URL ===="
+  echo "MCP_GITEA_URL=${MCP_GITEA_URL}" >> /etc/environment
+fi
+if [ -n "${MCP_GITLAB_URL}" ]; then
+  echo "==== Setting MCP GitLab URL ===="
+  echo "MCP_GITLAB_URL=${MCP_GITLAB_URL}" >> /etc/environment
+fi
 if [ -n "${OPENCLAW_OPENCODE_URL}" ]; then
   echo "==== Setting OpenCode URL ===="
   echo "OPENCLAW_OPENCODE_URL=${OPENCLAW_OPENCODE_URL}" >> /etc/environment

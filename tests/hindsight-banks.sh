@@ -18,34 +18,38 @@
 # The sessions run without the sandbox, which this test does not start; the
 # MCP connect runs in the gateway process, the only one that holds the key.
 #
-# Needs the built image: `npm run build` (or `docker compose build
-# openclaw-gateway`). Usage: tests/hindsight-banks.sh [<image>]
+# Tests the gateway built from this checkout under the private tag of its
+# stack, or the image given as the argument.
+# Usage: tests/hindsight-banks.sh [<image>]
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-IMAGE="${1:-mwaeckerlin/openclaw:gateway}"
+source tests/stack.sh
+stack_use openclaw-hindsight-banks-test
+SOURCE="${1:-the gateway of this checkout}"
+# the tag of this run, built from this checkout or from the argument
+IMAGE="${OPENCLAW_E2E_GATEWAY_IMAGE}"
 HINDSIGHT_IMAGE="ghcr.io/vectorize-io/hindsight:latest"
-PREFIX="openclaw-hindsight-banks-test-$$"
-NETWORK="${PREFIX}"
+PREFIX="${COMPOSE_PROJECT_NAME}"
+NETWORK="${PREFIX}-network"
 STUB="${PREFIX}-stub"
 HINDSIGHT="${PREFIX}-hindsight"
 TENANT_KEY="openclaw-hindsight-test-key"
-SECRETS_DIR="$(mktemp -d)"
 PASS=0
 FAIL=0
 declare -a FAILED_NAMES
-declare -a CONTAINERS=("${STUB}" "${HINDSIGHT}")
 
 _pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 
+stack_down || exit 1
+SECRETS_DIR="$(mktemp -d)"
 cleanup() {
-    docker rm -f "${CONTAINERS[@]}" >/dev/null 2>&1
-    docker network rm "${NETWORK}" >/dev/null 2>&1
     rm -rf "${SECRETS_DIR}"
+    stack_cleanup
 }
-trap cleanup EXIT
+stack_trap cleanup
 
 # wait_healthy: <container> — until the gateway answers /healthz or stops
 wait_healthy() {
@@ -62,15 +66,16 @@ wait_healthy() {
 }
 
 # start_gateway: <name> <key> — the gateway with the key as the secret file
-# openclaw_hindsight_api_key and both banks; prints nothing, fails when the
-# gateway does not answer /healthz
+# openclaw_hindsight_api_key and both banks; GATEWAY_ID is the container this
+# run created, empty when it created none; prints nothing, fails when the
+# container was not created or the gateway does not answer /healthz
 start_gateway() {
     local name="$1" key="$2"
-    CONTAINERS+=("${name}")
+    GATEWAY_ID=""
     rm -rf "${SECRETS_DIR}/secrets"
     mkdir -p "${SECRETS_DIR}/secrets"
     printf '%s' "${key}" > "${SECRETS_DIR}/secrets/openclaw_hindsight_api_key"
-    docker create --name "${name}" --network "${NETWORK}" \
+    stack_container create "${STACK_LABELS[@]}" --name "${name}" --network "${NETWORK}" \
         -e OPENCLAW_GATEWAY_TOKEN=test-token \
         -e "OPENCLAW_SANDBOX_SSH_PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----" \
         -e OPENCLAW_AGENT_SANDBOX_MODE=off \
@@ -79,26 +84,32 @@ start_gateway() {
         -e 'OPENCLAW_LITELLM_MODELS_JSON=[{"id":"stub-model","name":"stub-model"}]' \
         -e "OPENCLAW_HINDSIGHT_SHARED_URL=http://${HINDSIGHT}:8888/mcp/shared/" \
         -e "OPENCLAW_HINDSIGHT_OWN_URL=http://${HINDSIGHT}:8888/mcp/openclaw/" \
-        "${IMAGE}" >/dev/null
-    docker cp "${SECRETS_DIR}/secrets" "${name}:/run/secrets" >/dev/null
-    docker start "${name}" >/dev/null
-    wait_healthy "${name}"
+        "${IMAGE}" || return 1
+    GATEWAY_ID="${STACK_CONTAINER}"
+    docker cp "${SECRETS_DIR}/secrets" "${GATEWAY_ID}:/run/secrets" >/dev/null || return 1
+    docker start "${GATEWAY_ID}" >/dev/null || return 1
+    wait_healthy "${GATEWAY_ID}"
 }
 
 # agent_turn: <gateway> — one agent turn through the gateway; prints its output
+# and ends with its status
 agent_turn() {
     docker exec "$1" node openclaw.mjs agent --agent main --message "Reply with exactly: pong" --json 2>&1
 }
 
-# count_in_hindsight_log: <text> — how many lines of the Hindsight log carry it
+# count_in_hindsight_log: <text> — how many lines of the Hindsight log carry
+# it; fails when the log could not be read
 count_in_hindsight_log() {
-    docker logs "${HINDSIGHT}" 2>&1 | grep -cF "$1"
+    local log
+    log=$(docker logs "${HINDSIGHT_ID}" 2>&1) || return 1
+    grep -cF "$1" <<< "${log}"
+    [[ $? -le 1 ]]
 }
 
 # mcp_status: <key or empty> — the HTTP status Hindsight answers an MCP
-# initialize on the shared bank with
+# initialize on the shared bank with; fails when the probe did not run
 mcp_status() {
-    docker exec "${STUB}" node -e '
+    docker exec "${STUB_ID}" node -e '
         const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" }
         if (process.argv[2]) headers.authorization = "Bearer " + process.argv[2]
         fetch(process.argv[1], { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
@@ -110,82 +121,98 @@ mcp_status() {
 SESSION_LINE="Created new transport with session ID"
 TOOLS_LINE="Processing request of type ListToolsRequest"
 
-echo "==> Hindsight bank contract: ${IMAGE}"
+echo "==> Hindsight bank contract: ${SOURCE}"
 
-if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
-    _fail "image_present" "${IMAGE} is not built — run npm run build first"
+if [[ $# -gt 0 ]] && ! docker image inspect "$1" >/dev/null 2>&1; then
+    _fail "image_present" "$1 is not built — run npm run build first"
 else
-    docker network create "${NETWORK}" >/dev/null
-    docker run -d --name "${STUB}" --network "${NETWORK}" --entrypoint node "${IMAGE}" -e "$(cat tests/openai-stub.cjs)" >/dev/null
+    stack_product openclaw-gateway "$@" || exit 1
+    stack_network "${NETWORK}" || exit 1
+    stack_container run -d "${STACK_LABELS[@]}" --name "${STUB}" --network "${NETWORK}" --entrypoint node "${IMAGE}" -e "$(cat tests/openai-stub.cjs)" || exit 1
+    STUB_ID="${STACK_CONTAINER}"
     # the mock LLM of Hindsight derives facts from the stored text, no LLM key
     # needed; the tenant extension refuses every request without the key
-    docker run -d --name "${HINDSIGHT}" --network "${NETWORK}" \
+    stack_container run -d "${STACK_LABELS[@]}" --name "${HINDSIGHT}" --network "${NETWORK}" \
         -e HINDSIGHT_API_HOST=0.0.0.0 -e HINDSIGHT_API_PORT=8888 \
         -e HINDSIGHT_API_LLM_PROVIDER=mock -e HINDSIGHT_API_LLM_MODEL=mock-model \
         -e HINDSIGHT_API_TENANT_EXTENSION=hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension \
         -e "HINDSIGHT_API_TENANT_API_KEY=${TENANT_KEY}" \
         -e HINDSIGHT_API_WORKER_ID=hindsight \
-        "${HINDSIGHT_IMAGE}" >/dev/null
+        "${HINDSIGHT_IMAGE}" || exit 1
+    HINDSIGHT_ID="${STACK_CONTAINER}"
     HINDSIGHT_UP=""
     for _ in $(seq 1 120); do
-        if docker exec "${HINDSIGHT}" python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8888/health', timeout=5)" >/dev/null 2>&1; then
+        if docker exec "${HINDSIGHT_ID}" python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8888/health', timeout=5)" >/dev/null 2>&1; then
             HINDSIGHT_UP=yes
             break
         fi
         sleep 3
     done
     if [[ -z "${HINDSIGHT_UP}" ]]; then
-        _fail "hindsight_starts" "$(docker logs --tail 30 "${HINDSIGHT}" 2>&1)"
+        _fail "hindsight_starts" "$(stack_logs "${HINDSIGHT_ID}" 30)"
     else
         # the tenant check of Hindsight is on: no key and a wrong key are refused
         WITHOUT_KEY=$(mcp_status "")
+        WITHOUT_KEY_STATUS=$?
         WRONG_KEY=$(mcp_status "not-the-tenant-key")
-        if [[ "${WITHOUT_KEY}" == 401 && "${WRONG_KEY}" == 401 ]]; then
+        WRONG_KEY_STATUS=$?
+        if [[ ${WITHOUT_KEY_STATUS} -eq 0 && ${WRONG_KEY_STATUS} -eq 0 && "${WITHOUT_KEY}" == 401 && "${WRONG_KEY}" == 401 ]]; then
             _pass "hindsight_refuses_without_the_key"
         else
-            _fail "hindsight_refuses_without_the_key" "without key: ${WITHOUT_KEY}, wrong key: ${WRONG_KEY}"
+            _fail "hindsight_refuses_without_the_key" "without key: ${WITHOUT_KEY} (exit ${WITHOUT_KEY_STATUS}), wrong key: ${WRONG_KEY} (exit ${WRONG_KEY_STATUS})"
         fi
 
         # the key of the secret: Hindsight opens a session for each bank and
         # answers its tool list
         GATEWAY="${PREFIX}-gateway"
-        SESSIONS_BEFORE=$(count_in_hindsight_log "${SESSION_LINE}")
-        TOOL_LISTS_BEFORE=$(count_in_hindsight_log "${TOOLS_LINE}")
-        if start_gateway "${GATEWAY}" "${TENANT_KEY}"; then
-            TURN=$(agent_turn "${GATEWAY}")
-            SESSIONS=$(( $(count_in_hindsight_log "${SESSION_LINE}") - SESSIONS_BEFORE ))
-            TOOL_LISTS=$(( $(count_in_hindsight_log "${TOOLS_LINE}") - TOOL_LISTS_BEFORE ))
-            if [[ "${TURN}" == *pong* && ${SESSIONS} -ge 2 && ${TOOL_LISTS} -ge 2 ]]; then
-                _pass "banks_connect_with_the_secret_key"
+        if ! SESSIONS_BEFORE=$(count_in_hindsight_log "${SESSION_LINE}") || ! TOOL_LISTS_BEFORE=$(count_in_hindsight_log "${TOOLS_LINE}"); then
+            _fail "banks_connect_with_the_secret_key" "the log of Hindsight could not be read before the turn"
+        elif start_gateway "${GATEWAY}" "${TENANT_KEY}"; then
+            TURN=$(agent_turn "${GATEWAY_ID}")
+            TURN_STATUS=$?
+            if ! SESSIONS_AFTER=$(count_in_hindsight_log "${SESSION_LINE}") || ! TOOL_LISTS_AFTER=$(count_in_hindsight_log "${TOOLS_LINE}"); then
+                _fail "banks_connect_with_the_secret_key" "the log of Hindsight could not be read after the turn; turn (exit ${TURN_STATUS}): $(tail -n 5 <<<"${TURN}")"
             else
-                _fail "banks_connect_with_the_secret_key" "${SESSIONS} sessions, ${TOOL_LISTS} tool lists; turn: $(tail -n 5 <<<"${TURN}"); hindsight log: $(docker logs --tail 15 "${HINDSIGHT}" 2>&1)"
+                SESSIONS=$((SESSIONS_AFTER - SESSIONS_BEFORE))
+                TOOL_LISTS=$((TOOL_LISTS_AFTER - TOOL_LISTS_BEFORE))
+                if [[ ${TURN_STATUS} -eq 0 && "${TURN}" == *pong* && ${SESSIONS} -ge 2 && ${TOOL_LISTS} -ge 2 ]]; then
+                    _pass "banks_connect_with_the_secret_key"
+                else
+                    _fail "banks_connect_with_the_secret_key" "${SESSIONS} sessions, ${TOOL_LISTS} tool lists; turn (exit ${TURN_STATUS}): $(tail -n 5 <<<"${TURN}"); hindsight log: $(stack_logs "${HINDSIGHT_ID}" 15)"
+                fi
             fi
             # the key stays out of the configuration on the volume
-            STORED=$(docker exec "${GATEWAY}" cat /home/node/.openclaw/openclaw.json 2>&1)
-            if [[ "${STORED}" != *"${TENANT_KEY}"* && "${STORED}" == *'Bearer ${OPENCLAW_HINDSIGHT_API_KEY}'* ]]; then
+            STORED=$(docker exec "${GATEWAY_ID}" cat /home/node/.openclaw/openclaw.json 2>&1)
+            STORED_STATUS=$?
+            if [[ ${STORED_STATUS} -eq 0 && "${STORED}" != *"${TENANT_KEY}"* && "${STORED}" == *'Bearer ${OPENCLAW_HINDSIGHT_API_KEY}'* ]]; then
                 _pass "no_hindsight_key_in_stored_config"
+            elif [[ ${STORED_STATUS} -ne 0 ]]; then
+                _fail "no_hindsight_key_in_stored_config" "openclaw.json could not be read (exit ${STORED_STATUS}): $(tail -n 3 <<< "${STORED}")"
             else
                 _fail "no_hindsight_key_in_stored_config" "openclaw.json holds the key or lacks its placeholder"
             fi
-            docker rm -f "${GATEWAY}" >/dev/null 2>&1
+            stack_rm "${GATEWAY_ID}" || _fail "container_removed_in_the_run" "the gateway ${GATEWAY_ID} stays"
         else
-            _fail "banks_connect_with_the_secret_key" "the gateway did not start: $(docker logs --tail 30 "${GATEWAY}" 2>&1)"
+            _fail "banks_connect_with_the_secret_key" "the gateway did not start: $(stack_logs "${GATEWAY_ID}" 30)"
         fi
 
         # a wrong key: the agent turn still answers, and Hindsight opens no
         # session for the gateway
         WRONG="${PREFIX}-wrong-key"
-        SESSIONS_BEFORE=$(count_in_hindsight_log "${SESSION_LINE}")
-        if start_gateway "${WRONG}" "not-the-tenant-key"; then
-            TURN=$(agent_turn "${WRONG}")
-            SESSIONS=$(( $(count_in_hindsight_log "${SESSION_LINE}") - SESSIONS_BEFORE ))
-            if [[ "${TURN}" == *pong* && ${SESSIONS} -eq 0 ]]; then
+        if ! SESSIONS_BEFORE=$(count_in_hindsight_log "${SESSION_LINE}"); then
+            _fail "wrong_key_refused" "the log of Hindsight could not be read before the turn"
+        elif start_gateway "${WRONG}" "not-the-tenant-key"; then
+            TURN=$(agent_turn "${GATEWAY_ID}")
+            TURN_STATUS=$?
+            if ! SESSIONS_AFTER=$(count_in_hindsight_log "${SESSION_LINE}"); then
+                _fail "wrong_key_refused" "the log of Hindsight could not be read after the turn; turn (exit ${TURN_STATUS}): $(tail -n 5 <<<"${TURN}")"
+            elif [[ ${TURN_STATUS} -eq 0 && "${TURN}" == *pong* && $((SESSIONS_AFTER - SESSIONS_BEFORE)) -eq 0 ]]; then
                 _pass "wrong_key_refused"
             else
-                _fail "wrong_key_refused" "${SESSIONS} sessions; turn: $(tail -n 5 <<<"${TURN}"); hindsight log: $(docker logs --tail 15 "${HINDSIGHT}" 2>&1)"
+                _fail "wrong_key_refused" "$((SESSIONS_AFTER - SESSIONS_BEFORE)) sessions; turn (exit ${TURN_STATUS}): $(tail -n 5 <<<"${TURN}"); hindsight log: $(stack_logs "${HINDSIGHT_ID}" 15)"
             fi
         else
-            _fail "wrong_key_refused" "the gateway did not start: $(docker logs --tail 30 "${WRONG}" 2>&1)"
+            _fail "wrong_key_refused" "the gateway did not start: $(stack_logs "${GATEWAY_ID}" 30)"
         fi
     fi
 fi

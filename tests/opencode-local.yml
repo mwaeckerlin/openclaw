@@ -1,12 +1,23 @@
 # Stack of tests/opencode-local.sh: the real sandbox with its entrypoint, the
 # real OpenCode gateway that holds a test key, and the recording model endpoint
 # of openai-stub.cjs in the place of LiteLLM. The sandbox reaches the gateway
-# only; the key is a test value of this stack only.
-name: openclaw-opencode-local
+# only; the key is a test value of this stack only. The images derive from the
+# sandbox image the runner built from this checkout under the private tag of
+# the stack, under the compose project of the checkout.
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  openclaw.e2e-owner: ${E2E_OWNER:?run the stack through tests/opencode-local.sh}
+
+x-sandbox: &sandbox
+  context: .
+  dockerfile_inline: FROM ${OPENCLAW_E2E_SANDBOX_IMAGE:?run the stack through tests/opencode-local.sh}
 
 services:
   stub:
-    image: mwaeckerlin/openclaw:sandbox
+    labels: *labels
+    build: *sandbox
+    # the sandbox image runs as root for its sshd; the endpoint needs no rights
+    user: "65534:65534"
     entrypoint: ["node", "/stub.cjs"]
     configs:
       - source: stub
@@ -15,6 +26,7 @@ services:
       - services
 
   openclaw-opencode-gateway:
+    labels: *labels
     image: mwaeckerlin/opencode:gateway
     environment:
       LITELLM_URL: http://stub:4000
@@ -26,7 +38,8 @@ services:
       - services
 
   openclaw-sandbox:
-    image: mwaeckerlin/openclaw:sandbox
+    labels: *labels
+    build: *sandbox
     environment:
       OPENCLAW_SANDBOX_SSH_PUBLIC_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOpenClawOpenCodeLocalTestKeyOnly000000000 test
       OPENCODE_GATEWAY_URL: http://openclaw-opencode-gateway:8080
@@ -48,4 +61,6 @@ secrets:
 networks:
   sandbox:
     internal: true
+    labels: *labels
   services:
+    labels: *labels

@@ -144,9 +144,6 @@
         "model": {{ OPENCLAW_COMPACTION_MODEL | dump | safe }}
       },
 {% endif %}
-      "heartbeat": {
-        "every": "{{ OPENCLAW_HEARTBEAT_INTERVAL | default('0s', true) }}"
-      },
       "timeoutSeconds": {{ OPENCLAW_TIMEOUT_SECONDS | default('300', true) | int }},
       "maxConcurrent": {{ OPENCLAW_MAX_CONCURRENT | default('5', true) | int }},
       "subagents": {
@@ -279,6 +276,16 @@
   "hooks": {{ OPENCLAW_HOOKS_JSON }},
 {% else %}
   "hooks": {
+{% if OPENCLAW_HOOKS_TOKEN | default('') | length > 0 %}
+    "enabled": {{ OPENCLAW_HOOKS_ENABLED | default('true', true) }},
+    "token": "${OPENCLAW_HOOKS_TOKEN}",
+    "path": "{{ OPENCLAW_HOOKS_PATH | default('/hooks', true) }}",
+    "allowedAgentIds": {{ OPENCLAW_HOOKS_ALLOWED_AGENT_IDS_JSON | default('["main"]', true) }},
+    "allowRequestSessionKey": {{ OPENCLAW_HOOKS_ALLOW_REQUEST_SESSION_KEY | default('false', true) }},
+{% if OPENCLAW_HOOKS_MAPPINGS_JSON | default('') | length > 0 %}
+    "mappings": {{ OPENCLAW_HOOKS_MAPPINGS_JSON }},
+{% endif %}
+{% endif %}
     "internal": {
       "enabled": {{ OPENCLAW_HOOKS_INTERNAL_ENABLED | default('true', true) }},
       "entries": {
@@ -493,7 +500,32 @@
     "port": {{ OPENCLAW_GATEWAY_INTERNAL_PORT | default('18789', true) | int }},
     "auth": {
       "mode": "{{ OPENCLAW_GATEWAY_AUTH_MODE | default('token', true) }}",
+{% if OPENCLAW_GATEWAY_AUTH_MODE == 'trusted-proxy' %}
+{% if OPENCLAW_GATEWAY_PASSWORD | default('') | length > 0 %}
+      "password": "${OPENCLAW_GATEWAY_PASSWORD}",
+{% endif %}
+{% if OPENCLAW_GATEWAY_AUTH_IDENTITY_SCOPES_JSON | default('') | length > 0 %}
+      "identityScopes": {{ OPENCLAW_GATEWAY_AUTH_IDENTITY_SCOPES_JSON }},
+{% endif %}
+      "trustedProxy": {
+        "userHeader": "{{ OPENCLAW_GATEWAY_TRUSTED_PROXY_USER_HEADER | default('x-auth-request-user', true) }}",
+{% if OPENCLAW_GATEWAY_TRUSTED_PROXY_REQUIRED_HEADERS_JSON | default('') | length > 0 %}
+        "requiredHeaders": {{ OPENCLAW_GATEWAY_TRUSTED_PROXY_REQUIRED_HEADERS_JSON }},
+{% endif %}
+{% if OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON | default('') | length > 0 %}
+        "allowUsers": {{ OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON }},
+{% endif %}
+        "allowLoopback": {{ OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_LOOPBACK | default('false', true) }},
+        "deviceAutoApprove": {
+{% if OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE_SCOPES_JSON | default('') | length > 0 %}
+          "scopes": {{ OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE_SCOPES_JSON }},
+{% endif %}
+          "enabled": {{ OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE | default('false', true) }}
+        }
+      }
+{% else %}
       "token": "${OPENCLAW_GATEWAY_TOKEN}"
+{% endif %}
     },
     "controlUi": {
       "enabled": {{ OPENCLAW_CONTROL_UI_ENABLED | default('true', true) }},
@@ -501,6 +533,15 @@
       "dangerouslyAllowHostHeaderOriginFallback": {{ OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK | default('true', true) }},
 {% if OPENCLAW_ALLOWED_ORIGINS_JSON | default('') | length > 0 %}
       "allowedOrigins": {{ OPENCLAW_ALLOWED_ORIGINS_JSON }},
+{% endif %}
+{% if OPENCLAW_CONTROL_UI_CUSTOM_PLUGINS | default('') | length > 0 %}
+      "experimental": {
+        "customPlugins": {{ OPENCLAW_CONTROL_UI_CUSTOM_PLUGINS }}
+      },
+{% elif LITELLM_SUBSCRIPTION_LOGIN_URL | default('') | trim | length > 0 %}
+      "experimental": {
+        "customPlugins": true
+      },
 {% endif %}
       "_end": true
     },
@@ -671,6 +712,18 @@
 {% if OPENCLAW_PLUGIN_ENTRIES_JSON | default('') | length > 0 %}
   "plugins_extra_entries": {
     "entries": {{ OPENCLAW_PLUGIN_ENTRIES_JSON }}
+  },
+{% endif %}
+{% if LITELLM_SUBSCRIPTION_LOGIN_URL | default('') | trim | length > 0 or OPENCLAW_ALERT_TOKEN | default('') | length > 0 %}
+  "plugins_litellm_subscription": {
+    "load": {
+      "paths": ["/app/plugins/litellm-subscription"]
+    },
+    "entries": {
+      "litellm-subscription": {
+        "enabled": true
+      }
+    }
   },
 {% endif %}
   "_end": true

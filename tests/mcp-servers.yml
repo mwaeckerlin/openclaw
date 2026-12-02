@@ -1,0 +1,98 @@
+# End-to-end stack of tests/mcp-servers.sh: the sandbox reaches a real Gitea
+# through mwaeckerlin/mcp-gitea at MCP_GITEA_URL, and only that server holds
+# the token. gitea-setup creates the user `agent` and its access token and
+# writes it into the volume gitea-token, which mcp-gitea reads at
+# /run/secrets/gitea_token, the path of a Docker secret. Every network is
+# internal, so no container reaches the internet. The sandbox image derives from
+# the one the runner built from this checkout under the private tag of the
+# stack, under the compose project of the checkout.
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  openclaw.e2e-owner: ${E2E_OWNER:?run the stack through tests/mcp-servers.sh}
+
+services:
+  gitea:
+    labels: *labels
+    image: gitea/gitea:latest-rootless
+    user: "1000:1000"
+    environment:
+      GITEA_APP_INI: /var/lib/gitea/custom/conf/app.ini
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__ROOT_URL: http://gitea:3000/
+      GITEA__server__DISABLE_SSH: "true"
+      GITEA__server__START_SSH_SERVER: "false"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+    volumes:
+      - gitea-data:/var/lib/gitea
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/healthz"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    networks:
+      - mcp-gitea-gitea
+
+  gitea-setup:
+    labels: *labels
+    image: gitea/gitea:latest-rootless
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      GITEA_APP_INI: /var/lib/gitea/custom/conf/app.ini
+    volumes:
+      - gitea-data:/var/lib/gitea
+      - gitea-token:/etc/gitea
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        gitea admin user create --username agent --password e2e-password-of-the-openclaw-test-stack --email agent@example.com --must-change-password=false
+        gitea admin user generate-access-token --username agent --token-name mcp-gitea --scopes write:user,write:repository --raw > /etc/gitea/gitea_token
+        chmod 444 /etc/gitea/gitea_token
+    depends_on:
+      gitea:
+        condition: service_healthy
+
+  mcp-gitea:
+    labels: *labels
+    image: mwaeckerlin/mcp-gitea
+    environment:
+      GITEA_URL: http://gitea:3000
+      GITEA_TOKEN_FILE: /run/secrets/gitea_token
+    volumes:
+      - gitea-token:/run/secrets:ro
+    depends_on:
+      gitea-setup:
+        condition: service_completed_successfully
+    networks:
+      - mcp-gitea-gitea
+      - sandbox-mcp-gitea
+
+  # the sandbox as docker-compose.yml runs it, with the key of the test
+  openclaw-sandbox:
+    labels: *labels
+    build:
+      context: .
+      dockerfile_inline: FROM ${OPENCLAW_E2E_SANDBOX_IMAGE:?run the stack through tests/mcp-servers.sh}
+    environment:
+      OPENCLAW_SANDBOX_SSH_PUBLIC_KEY: ${OPENCLAW_MCP_TEST_PUBLIC_KEY}
+      MCP_GITHUB_URL: http://mcp-github:4000
+      MCP_GITEA_URL: http://mcp-gitea:4000
+    networks:
+      - sandbox-mcp-gitea
+
+volumes:
+  gitea-data:
+    labels: *labels
+  gitea-token:
+    labels: *labels
+
+networks:
+  # the sandbox and the MCP server only
+  sandbox-mcp-gitea:
+    internal: true
+    labels: *labels
+  # the MCP server and Gitea only
+  mcp-gitea-gitea:
+    internal: true
+    labels: *labels

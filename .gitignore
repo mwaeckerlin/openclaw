@@ -81,6 +81,9 @@ out
 # Nuxt.js build / generate output
 .nuxt
 dist
+# the browser page of the plugin is written by hand; OpenClaw takes a plugin's
+# Control UI entry only from a subdirectory of its dist directory
+!files/litellm-subscription/dist/
 
 # Gatsby files
 .cache/
@@ -137,3 +140,9 @@ dist
 # Vite logs files
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# the journal of tests/regression.mjs
+/build/
+
+# Python bytecode of the browser tests
+__pycache__/

@@ -13,14 +13,19 @@
 #     configuration, not in a file
 #
 # The model is the recording OpenAI-compatible endpoint of tests/openai-stub.cjs,
-# which answers "pong". Needs the built sandbox image (`npm run build`).
+# which answers "pong". The stack derives from the sandbox built from this
+# checkout under the private tag of the stack.
 # Usage: tests/opencode-local.sh
 
 set -uo pipefail
 cd "$(dirname "$0")"
 
+source ./stack.sh
+stack_use openclaw-opencode-local
 export OPENCLAW_OPENCODE_LOCAL_KEY="openclaw-opencode-local-key-of-the-test-stack"
 COMPOSE=(docker compose -f opencode-local.yml)
+# the images the services of the stack were built as
+STACK_DOWN_ARGS=(--rmi local)
 PASS=0
 FAIL=0
 declare -a FAILED_NAMES
@@ -28,9 +33,8 @@ declare -a FAILED_NAMES
 _pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 
-cleanup() { "${COMPOSE[@]}" down -v --remove-orphans > /dev/null 2>&1; }
-trap cleanup EXIT
-cleanup
+stack_down || exit 1
+stack_trap stack_cleanup
 
 # as_agent <command>: a shell of the agent's user with the variables an SSH
 # session gets from /etc/environment
@@ -39,16 +43,20 @@ as_agent() {
 }
 
 echo "==> Local OpenCode contract"
+stack_private_build openclaw-sandbox || exit 1
+"${COMPOSE[@]}" build --quiet || exit 1
 "${COMPOSE[@]}" up -d || exit 1
 SANDBOX=$("${COMPOSE[@]}" ps -q openclaw-sandbox)
 
 SESSION_ENV=""
+SESSION_ENV_STATUS=1
 for _ in $(seq 1 30); do
     SESSION_ENV=$(docker exec "${SANDBOX}" cat /etc/environment 2> /dev/null)
+    SESSION_ENV_STATUS=$?
     grep -q '^HINDSIGHT_OWN_BANK=' <<< "${SESSION_ENV}" && break
     sleep 1
 done
-if grep -qx 'OPENCODE_GATEWAY_URL=http://openclaw-opencode-gateway:8080' <<< "${SESSION_ENV}" \
+if [[ ${SESSION_ENV_STATUS} -eq 0 ]] && grep -qx 'OPENCODE_GATEWAY_URL=http://openclaw-opencode-gateway:8080' <<< "${SESSION_ENV}" \
     && grep -qx 'OPENCODE_MODELS=stub-model' <<< "${SESSION_ENV}" \
     && grep -qx 'OPENCODE_SMALL_MODEL=stub-small' <<< "${SESSION_ENV}" \
     && grep -qx 'HINDSIGHT_SHARED_BANK=shared' <<< "${SESSION_ENV}" \
@@ -59,30 +67,48 @@ else
 fi
 
 CONFIG=$(as_agent 'opencode --print-config' 2>&1)
-if [[ "$(jq -r '.mcp["hindsight-shared"].url, .mcp["hindsight-own"].url' <<< "${CONFIG}" 2> /dev/null | paste -sd ' ')" \
+CONFIG_STATUS=$?
+if [[ ${CONFIG_STATUS} -eq 0 && "$(jq -r '.mcp["hindsight-shared"].url, .mcp["hindsight-own"].url' <<< "${CONFIG}" 2> /dev/null | paste -sd ' ')" \
     == "http://openclaw-opencode-gateway:8080/mcp/shared/ http://openclaw-opencode-gateway:8080/mcp/openclaw/" ]]; then
     _pass "memory_banks_through_the_gateway"
 else
-    _fail "memory_banks_through_the_gateway" "${CONFIG}"
+    _fail "memory_banks_through_the_gateway" "exit ${CONFIG_STATUS}: ${CONFIG}"
 fi
 
 # the session works on a checkout of its own, as the agent does
 ANSWER=$(as_agent 'mkdir -p checkout && cd checkout && git init -q && opencode run "Reply with exactly: pong"' 2>&1)
+ANSWER_STATUS=$?
 STUB_LOG=$("${COMPOSE[@]}" logs --no-log-prefix stub 2>&1)
-if grep -q 'pong' <<< "${ANSWER}" \
+STUB_LOG_STATUS=$?
+if [[ ${ANSWER_STATUS} -eq 0 && ${STUB_LOG_STATUS} -eq 0 ]] && grep -q 'pong' <<< "${ANSWER}" \
     && grep -q "authorization=Bearer ${OPENCLAW_OPENCODE_LOCAL_KEY}" <<< "${STUB_LOG}" \
     && ! grep -q 'the-gateway-replaces-this' <<< "${STUB_LOG}"; then
     _pass "local_task_answered_through_the_gateway"
 else
-    _fail "local_task_answered_through_the_gateway" "answer: $(tail -n 10 <<< "${ANSWER}"); model saw: $(grep REQUEST <<< "${STUB_LOG}" | tail -n 3)"
+    _fail "local_task_answered_through_the_gateway" "answer (exit ${ANSWER_STATUS}): $(tail -n 10 <<< "${ANSWER}"); model log (exit ${STUB_LOG_STATUS}) saw: $(grep REQUEST <<< "${STUB_LOG}" | tail -n 3)"
 fi
 
-if docker exec "${SANDBOX}" env | grep -q "${OPENCLAW_OPENCODE_LOCAL_KEY}"; then
+# the key is absent only where the sandbox was read: its environment, the
+# configuration and the session environment above, and its files, judged by
+# stack_search_verdict, where a file that vanished during the search is no
+# failure and every other error is
+SANDBOX_ENV=$(docker exec "${SANDBOX}" env 2>&1)
+SANDBOX_ENV_STATUS=$?
+KEY_FILES=$(docker exec "${SANDBOX}" grep -rlF "${OPENCLAW_OPENCODE_LOCAL_KEY}" /run /etc /home /tmp 2>&1)
+KEY_FILES_STATUS=$?
+KEY_SEARCH=$(stack_search_verdict "${KEY_FILES_STATUS}" "${KEY_FILES}")
+if [[ ${SANDBOX_ENV_STATUS} -ne 0 ]]; then
+    _fail "no_key_in_sandbox" "the environment of the sandbox could not be read (exit ${SANDBOX_ENV_STATUS}): $(tail -n 3 <<< "${SANDBOX_ENV}")"
+elif [[ ${CONFIG_STATUS} -ne 0 || ${SESSION_ENV_STATUS} -ne 0 ]]; then
+    _fail "no_key_in_sandbox" "the configuration (exit ${CONFIG_STATUS}) or the session environment (exit ${SESSION_ENV_STATUS}) could not be read"
+elif grep -qF "${OPENCLAW_OPENCODE_LOCAL_KEY}" <<< "${SANDBOX_ENV}"; then
     _fail "no_key_in_sandbox" "the key stands in the environment"
-elif grep -q "${OPENCLAW_OPENCODE_LOCAL_KEY}" <<< "${CONFIG}${SESSION_ENV}"; then
+elif grep -qF "${OPENCLAW_OPENCODE_LOCAL_KEY}" <<< "${CONFIG}${SESSION_ENV}"; then
     _fail "no_key_in_sandbox" "the key stands in the configuration or the session environment"
-elif docker exec "${SANDBOX}" grep -rqs "${OPENCLAW_OPENCODE_LOCAL_KEY}" /run /etc /home /tmp 2> /dev/null; then
-    _fail "no_key_in_sandbox" "the key stands in a file"
+elif [[ "${KEY_SEARCH}" == found ]]; then
+    _fail "no_key_in_sandbox" "the key stands in a file: $(grep '^/' <<< "${KEY_FILES}" | tr '\n' ' ')"
+elif [[ "${KEY_SEARCH}" != absent ]]; then
+    _fail "no_key_in_sandbox" "the files of the sandbox could not be searched (exit ${KEY_FILES_STATUS}): $(tail -n 3 <<< "${KEY_FILES}")"
 else
     _pass "no_key_in_sandbox"
 fi

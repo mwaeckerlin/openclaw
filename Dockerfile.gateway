@@ -16,6 +16,12 @@ ADD files/opencode-delegation/SKILL.md /app/skills/opencode-delegation/SKILL.md
 ADD https://github.com/mwaeckerlin/ai-agent-skills.git#master:skills /app/skills/
 COPY --from=mcp_gateway_skills /app/skills/openclaw-mcp-gateway /app/skills/openclaw-mcp-gateway
 COPY --from=mcp_github_skills /app/skills/mcp-github /app/skills/mcp-github
+# the plugin litellm-subscription, loaded through plugins.load.paths; its
+# node_modules/openclaw names the host package, the link a managed plugin
+# install of OpenClaw creates
+RUN install -d -m 755 /app/plugins/litellm-subscription/node_modules
+ADD files/litellm-subscription/ /app/plugins/litellm-subscription/
+RUN ln -s /app /app/plugins/litellm-subscription/node_modules/openclaw
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=60 \
   CMD node -e "fetch('http://127.0.0.1:18789/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 ENTRYPOINT ["/entrypoint.sh"]

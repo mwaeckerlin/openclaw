@@ -1,35 +1,51 @@
-# Changelog
+- 2026-12-01 **1.1.13**
+    - Operators can sign in through an OIDC identity provider such as Authentik. Trusted-proxy mode supports allowed users, optional browser pairing and per-user scopes. Chat notes use the gateway password in this mode. Missing proxy or password settings and a conflicting gateway token stop startup with a diagnostic. The MCP gateway still requires token mode for its OpenClaw commands. The README example sends the path without sign-in to the alert relay, because the gateway opens its websocket on every path.
+    - Model-discovery warnings omit usernames, passwords, queries and fragments from the configured LiteLLM and OpenAI addresses.
+    - Subscription models have a sign-in link in the Control UI and failed-call chat notices. Invalid sign-in addresses produce a diagnostic naming the setting, reason and example without repeating the submitted address. Invalid rendered JSON identifies the affected setting or parser position without quoting configuration fragments.
+    - Grafana and Alertmanager can deliver chat notes without a model call. Their separate relay forwards only the configured alert path, and the gateway checks its token. Alerts identifying a subscription model can include the sign-in link.
+    - Webhooks can be configured individually alongside the existing internal hooks. A whole-section override still replaces their configuration.
+    - Gitea and GitLab MCP addresses reach the agent's SSH sessions when configured, alongside the GitHub address.
+    - Startup configuration omits the legacy agent heartbeat settings retired by the current OpenClaw release. A nonzero legacy interval stops startup with the setting name and migration guidance.
+    - The browser test images include the library needed by the current Playwright driver.
+    - A push supersedes an earlier run in the branch's shared concurrency group, including push, scheduled and bot-started runs. A workflow dispatched manually by a person uses its own group and remains active.
+    - The regression journal records group results and source identities, resumes interrupted work and checks prerequisites against the identity measured before group admission.
+    - Test stacks use checkout-specific project names, ownership labels and image references. OIDC tests derive their subnet and proxy address from the checkout and check for overlap before changing resources. Cleanup failures fail a previously successful run. Interrupted runners wait for their active foreground command and remove their private tags. Checks reject failed producers even when their output looks valid. Failed source observations produce no approval; an exclusive lock refuses a concurrent scheduler.
+    - A green subscription test leaves four README screenshots in `build/screenshots/`: the subscription sign-in page and the failed-subscription notice, each at desktop and phone width, with a provenance record per screenshot.
+    - Deployment checks retain the loopback default for the gateway port and cover every image published by the stack.
+    - Deployment checks distinguish declared users from runtime measurements. The sandbox's SSH daemon retains its root startup and starts the agent's sessions as the unprivileged user.
+    - The configuration reference follows the named configuration volume; it no longer lists the unsupported `OPENCLAW_CONFIG_DIR` setting.
+    - The guide separates user tasks, installation, configuration and operation. It documents current model defaults, service credentials and the known OIDC integration limit.
 
 - 2026-10-27 **1.1.12**
-    - The sandbox passes `OPENCODE_SMALL_MODEL` to the OpenCode of the agent, the model of LiteLLM for small tasks such as session titles
+    - The sandbox passes `OPENCODE_SMALL_MODEL` to the agent's OpenCode, selecting a LiteLLM model for small tasks such as session titles
 
 - 2026-10-27 **1.1.11**
-    - The models of images, of the summary that compacts a long conversation and of the sub-agents are set by `OPENCLAW_IMAGE_MODEL`, `OPENCLAW_COMPACTION_MODEL` and `OPENCLAW_SUBAGENT_MODEL`; unset, OpenClaw takes the primary model as before
-    - The agent develops with OpenCode in its own sandbox, on its own checkout, with its tools and its Docker: OpenCode comes with `mwaeckerlin/sandbox-base` and reaches LiteLLM and Hindsight through the new service `openclaw-opencode-gateway`, which holds the keys; the sandbox takes `OPENCODE_GATEWAY_URL`, `OPENCODE_MODELS`, `HINDSIGHT_SHARED_BANK` and `HINDSIGHT_OWN_BANK`
-    - The central OpenCode server stays for the work the user follows or takes over in the browser; the skill `opencode-delegation` says which of the two takes a task
+    - Separate image, conversation-compaction and sub-agent models can be set with `OPENCLAW_IMAGE_MODEL`, `OPENCLAW_COMPACTION_MODEL` and `OPENCLAW_SUBAGENT_MODEL`. When unset, OpenClaw continues to use the primary model
+    - The agent develops with OpenCode in its own sandbox, on its own checkout, with its tools and Docker service: OpenCode comes with `mwaeckerlin/sandbox-base` and reaches LiteLLM and Hindsight through the new service `openclaw-opencode-gateway`, which holds the keys; the sandbox takes `OPENCODE_GATEWAY_URL`, `OPENCODE_MODELS`, `HINDSIGHT_SHARED_BANK` and `HINDSIGHT_OWN_BANK`
+    - The central OpenCode server remains available for work the user follows or takes over in a browser; the `opencode-delegation` skill selects the destination
     - `npm test` builds the images before it tests them, so it no longer depends on images left over from an earlier build
 
 - 2026-10-22 **1.1.10**
-    - `OPENCLAW_GATEWAY_BIND` takes effect: the image's start command fixed the bind mode to `lan` and overrode the variable; the default stays `lan`, also where `OPENCLAW_GATEWAY_JSON` replaces the gateway section without a `bind`
-    - The sandbox the gateway connects to is set by `OPENCLAW_SANDBOX_SSH_HOST`, `OPENCLAW_SANDBOX_SSH_USER` and `OPENCLAW_SANDBOX_SSH_PORT` (defaults `openclaw-sandbox`, `somebody`, `22`); an invalid value of these or of `OPENCLAW_GATEWAY_BIND` stops the gateway at its start with a message naming the variable
+    - `OPENCLAW_GATEWAY_BIND` takes effect: the image's startup command previously forced `lan` and overrode the variable; the default stays `lan`, also where `OPENCLAW_GATEWAY_JSON` replaces the gateway section without a `bind`
+    - The sandbox the gateway connects to is set by `OPENCLAW_SANDBOX_SSH_HOST`, `OPENCLAW_SANDBOX_SSH_USER` and `OPENCLAW_SANDBOX_SSH_PORT` (defaults `openclaw-sandbox`, `somebody`, `22`); an invalid value of these or of `OPENCLAW_GATEWAY_BIND` stops gateway startup with the affected variable's name
     - README: every setting is an environment variable; `OVERWRITE_CONFIG=false` only keeps the file on the volume and is no way to configure the gateway
 
 - 2026-10-19 **1.1.9**
-    - Test suite: `npm run test:hindsight` proves against a real Hindsight that demands its tenant key that the gateway reaches both memory banks with the key of the Docker secret `openclaw_hindsight_api_key`, and neither with a wrong key
+    - `npm run test:hindsight` uses a real Hindsight requiring its tenant key. It checks that the gateway reaches both memory banks with Docker secret `openclaw_hindsight_api_key` and opens no bank session with a wrong key
 
 - 2026-10-15 **1.1.8**
-    - The device pairing from `OPENCLAW_DEVICE_PAIRING` reaches the gateway again: since OpenClaw 2026.10 the gateway reads the pairing file only through `openclaw doctor`, so the MCP gateway was refused with «device is not approved yet»; the gateway now imports a new pairing at its start, once
+    - The device pairing from `OPENCLAW_DEVICE_PAIRING` reaches the gateway again: since OpenClaw 2026.10 the gateway reads the pairing file only through `openclaw doctor`, so the MCP gateway was refused with "device is not approved yet"; the gateway now imports a new pairing at its start, once
 
 - 2026-10-15 **1.1.7**
     - The gateway starts again on the volume of an existing installation: OpenClaw refuses to start on the state an older release wrote, so the gateway now migrates that state once per OpenClaw release with `openclaw doctor --fix --non-interactive` before it starts, and the agents' conversations are kept
-    - The sandbox starts again on a workspace volume whose `workspaces/skills` is a link to the image's skills: the skill installation deleted the image's skills through the link and stopped with «are the same file»; the link is now replaced by a real directory on the volume
+    - The sandbox starts again on a workspace volume whose `workspaces/skills` is a link to the image's skills: the skill installation deleted the image's skills through the link and stopped with "are the same file"; the link is now replaced by a real directory on the volume
     - The MCP gateway and GitHub skills reach both images again, each in a directory of its own; before, each image carried a single `SKILL.md` directly in `/app/skills` that the GitHub skill had written over the MCP gateway skill
-    - README corrected: Docker mounts secrets under `/run/secrets`, the sandbox reads only the secret `openclaw_sandbox_ssh_public_key`, and `LITELLM_API_KEY` alone also enables LiteLLM; the new section «Upgrades» describes the state migration
+    - README corrected: Docker mounts secrets under `/run/secrets`, the sandbox reads only the secret `openclaw_sandbox_ssh_public_key`, and `LITELLM_API_KEY` alone also enables LiteLLM; the new section "Upgrades" describes the state migration
 
 - 2026-09-29 **1.1.6**
-    - A delegation to OpenCode that fails now says why: an unreachable server and a refused call (for example a server that requires a password) end with their own message and exit code instead of a parser error
+    - Failed OpenCode delegation now reports its cause: an unreachable server and a refused call (for example a server that requires a password) receive a specific message and exit code
     - A delegation no longer waits forever on a server that does not answer: it stops after `OPENCLAW_OPENCODE_TIMEOUT` seconds (default 7200) with a message
-    - The OpenCode client in the sandbox comes from the published `mwaeckerlin/opencode:sandbox` image, so it always matches the release of the central OpenCode server
+    - The sandbox gets its OpenCode client from the published `mwaeckerlin/opencode:sandbox` image, so it always matches the release of the central OpenCode server
 
 - 2026-09-29 **1.1.5**
     - Development goes to OpenCode: the agent hands software development tasks to the central OpenCode server set in `OPENCLAW_OPENCODE_URL` and reports its result; the sandbox carries the OpenCode client
@@ -38,7 +54,7 @@
     - The AI agent has no tool to ask for a credential any more (the `secrets` tool is denied), elevated mode is switched off explicitly, and the agent's skill tells it never to ask for or accept a token or a password; the README says at the top what this protects and which settings switch it off
     - A fresh installation starts again: the ownership bootstrap service gave the configuration volume to a user the gateway does not run as, so the gateway could not write its configuration; the service is gone, the image's own ownership applies
     - LiteLLM takes a scoped virtual key from `LITELLM_API_KEY`, and the Hindsight banks take their key from `OPENCLAW_HINDSIGHT_API_KEY`, both also as Docker secrets
-    - No token is written in clear text into the stored configuration any more: every secret stays a `${VARIABLE}` placeholder that OpenClaw fills from the gateway's environment, so the configuration file on the volume and its raw text in diagnostics no longer carry any credential
+    - The template's credential fields no longer store clear-text tokens: each keeps a `${VARIABLE}` placeholder that OpenClaw fills from the gateway's environment
     - Shared agent memory: `OPENCLAW_HINDSIGHT_SHARED_URL` and `OPENCLAW_HINDSIGHT_OWN_URL` connect the agent to a Hindsight bank shared by all agents and to one of its own
     - LiteLLM works without the master key: `LITELLM_BASE_URL` alone enables it, a proxy in front adds the real key; model discovery goes to the same address
 
@@ -48,7 +64,7 @@
 - 2026-09-26 **1.1.2**
     - The image is published for amd64 and arm64 under one tag, built and published automatically on every change and every week
     - The gateway now runs the current OpenClaw release: it builds on the official `openclaw/openclaw` image instead of a third-party copy that had stopped at the release of June 2026
-    - The configuration follows the settings of the current OpenClaw release
+    - The configuration follows the current OpenClaw schema
         - speech output settings, the inbound message delay and the audio transcription model moved to where OpenClaw expects them now; the existing variables keep working
         - the variables of settings OpenClaw retired are gone: the loop detection thresholds, `OPENCLAW_COMMANDS_OWNER_DISPLAY`, `OPENCLAW_CONTROL_UI_ALLOW_INSECURE_AUTH`, `OPENCLAW_CONTROL_UI_DISABLE_DEVICE_AUTH` and `OPENCLAW_TAILSCALE_RESET_ON_EXIT`
         - the BlueBubbles channel and its variables are gone, because OpenClaw removed it; iMessage runs through the iMessage channel (`OPENCLAW_IMESSAGE_*`)
@@ -60,10 +76,10 @@
     - README corrected: docker-in-docker runs rootless, the port 18790 no longer exists, test and publishing instructions added
 
 - 2026-07-28 **1.1.1**
-    - Docker-in-docker is now rootless: the sandbox's docker service runs the hardened mwaeckerlin/dockindock image instead of the foreign root-daemon docker:dind — a compromise of the inner daemon no longer yields a root process, and inner images persist on the daemon's real data path
-        - no host configuration is needed for this (no AppArmor profile, no sysctl change)
-        - inner images from the previous root daemon are not reused; they are simply pulled again on first use
-    - The sandbox now builds on the shared base image mwaeckerlin/sandbox-base: the complete toolset, the hardened SSH configuration and the docker client are maintained and tested once for all agent sandboxes — the openclaw sandbox only adds its skills and entrypoint
+    - Docker-in-docker is now rootless: the sandbox's docker service runs the hardened mwaeckerlin/dockindock image instead of the foreign root-daemon docker:dind. The inner daemon runs as an unprivileged user, and its images persist on its actual data path
+        - no host configuration is needed for this; neither an AppArmor profile nor a sysctl change is needed
+        - inner images from the previous root daemon are not reused; they are pulled again on first use
+    - The sandbox now builds on the shared base image mwaeckerlin/sandbox-base: the complete toolset, the hardened SSH configuration and the docker client are maintained and tested once for all agent sandboxes. The OpenClaw sandbox adds its skills and entrypoint
     - Feature and test registers added (FEATURES.md, TESTS.md) with an automatic guard, plus a stack wiring contract test (only mwaeckerlin images deployed, docker host/port wiring, privileges, skills, ownership bootstrap)
 
 - 2026-07-18 **1.1.0**

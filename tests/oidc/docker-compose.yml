@@ -1,0 +1,225 @@
+# End-to-end stack of tests/oidc.sh: Authentik as the identity provider, an
+# oauth2-proxy, mwaeckerlin/reverse-proxy with OIDC_AUTH in front of the
+# gateway in trusted-proxy mode, and pytest with Playwright. The browser
+# reaches the reverse proxy by the host name openclaw and Authentik by its
+# service name, so the issuer the oauth2-proxy discovers is the one the
+# browser signs in at. mwaeckerlin/reverse-proxy is built in its own project.
+# The passwords and tokens are test values of this stack only, handed in by
+# tests/oidc.sh. The gateway image derives from the one the runner built from
+# this checkout under the private tag of the stack, under the compose project
+# of the checkout.
+
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  openclaw.e2e-owner: ${E2E_OWNER:?run the stack through tests/oidc.sh}
+
+x-authentik: &authentik
+  labels: *labels
+  build: authentik
+  user: "1000:1000"
+  environment:
+    AUTHENTIK_SECRET_KEY: file:///run/secrets/authentik_secret_key
+    AUTHENTIK_POSTGRESQL__HOST: authentik-db
+    AUTHENTIK_POSTGRESQL__USER: authentik
+    AUTHENTIK_POSTGRESQL__NAME: authentik
+    AUTHENTIK_POSTGRESQL__PASSWORD: file:///run/secrets/authentik_db_password
+    AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+    AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+    # akadmin with a password ends the initial setup, so the start page of
+    # Authentik is its sign-in
+    AUTHENTIK_BOOTSTRAP_PASSWORD: ${OPENCLAW_E2E_AUTHENTIK_ADMIN_PASSWORD}
+    OC_OIDC_CLIENT_SECRET: ${OPENCLAW_E2E_OIDC_CLIENT_SECRET}
+    OC_USER_PASSWORD: ${OPENCLAW_E2E_USER_PASSWORD}
+  secrets:
+    - authentik_secret_key
+    - authentik_db_password
+  depends_on:
+    authentik-db:
+      condition: service_healthy
+
+services:
+  authentik-db:
+    labels: *labels
+    image: postgres:latest
+    user: postgres:postgres
+    environment:
+      POSTGRES_USER: authentik
+      POSTGRES_DB: authentik
+      POSTGRES_PASSWORD_FILE: /run/secrets/authentik_db_password
+    secrets:
+      - authentik_db_password
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U authentik -d authentik"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    networks:
+      - idp
+
+  authentik:
+    <<: *authentik
+    command: server
+    networks:
+      - idp
+      - front
+
+  # the worker applies the blueprint: users, provider, application
+  authentik-worker:
+    <<: *authentik
+    command: worker
+    networks:
+      - idp
+
+  oauth2-proxy:
+    labels: *labels
+    image: quay.io/oauth2-proxy/oauth2-proxy:latest
+    user: "65532:65532"
+    # exits until the blueprint has created the provider it discovers
+    restart: on-failure
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: http://authentik:9000/application/o/openclaw/
+      OAUTH2_PROXY_CLIENT_ID: openclaw
+      OAUTH2_PROXY_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      OAUTH2_PROXY_COOKIE_SECRET_FILE: /run/secrets/oidc_cookie_secret
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+      OAUTH2_PROXY_UPSTREAMS: static://202
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_SCOPE: openid email profile
+      OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      OAUTH2_PROXY_SESSION_COOKIE_MINIMAL: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      # Authentik sends email_verified false; the user header carries the
+      # username, which the provider sends as sub
+      OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL: "true"
+      OAUTH2_PROXY_WHITELIST_DOMAINS: authentik:9000
+      # the stack serves plain HTTP
+      OAUTH2_PROXY_COOKIE_SECURE: "false"
+    secrets:
+      - oidc_client_secret
+      - oidc_cookie_secret
+    networks:
+      - front
+
+  # /monitoring, which the proxy forwards without a sign-in, goes to the relay
+  # of the alert route and never to the gateway port, whose websocket answers
+  # on every path; the route checks its own token
+  reverse-proxy:
+    labels: *labels
+    image: mwaeckerlin/reverse-proxy
+    environment:
+      DHPARAM: "512"
+      FORWARD: |-
+        openclaw openclaw-gateway:18789
+        openclaw/monitoring openclaw-alert-relay:8080
+      OIDC_AUTH: |-
+        openclaw oauth2-proxy:4180
+        openclaw/monitoring off
+    networks:
+      front:
+        aliases: [openclaw]
+      proxy-gateway:
+        ipv4_address: ${OPENCLAW_E2E_PROXY_ADDRESS:?run the stack through tests/oidc.sh}
+      proxy-relay:
+    depends_on:
+      - oauth2-proxy
+      - openclaw-gateway
+      - openclaw-alert-relay
+
+  # the relay of docker-compose.yml, built from this checkout under the private
+  # tag of the stack: it forwards the alert route alone to the gateway
+  openclaw-alert-relay:
+    labels: *labels
+    build:
+      context: .
+      dockerfile_inline: FROM ${OPENCLAW_E2E_ALERT_RELAY_IMAGE:?run the stack through tests/oidc.sh}
+    environment:
+      OPENCLAW_ALERT_PATH: /monitoring/alerts
+    networks:
+      - proxy-relay
+      - relay-gateway
+
+  openclaw-gateway:
+    labels: *labels
+    build:
+      context: .
+      dockerfile_inline: FROM ${OPENCLAW_E2E_GATEWAY_IMAGE:?run the stack through tests/oidc.sh}
+    environment:
+      OPENCLAW_SANDBOX_SSH_PRIVATE_KEY: "-----BEGIN OPENSSH PRIVATE KEY-----\\ntest\\n-----END OPENSSH PRIVATE KEY-----"
+      # no sandbox container in this stack
+      OPENCLAW_AGENT_SANDBOX_MODE: "off"
+      OPENCLAW_GATEWAY_AUTH_MODE: trusted-proxy
+      OPENCLAW_TRUSTED_PROXIES_JSON: '["${OPENCLAW_E2E_PROXY_ADDRESS:?run the stack through tests/oidc.sh}"]'
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON: '["oc-user"]'
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE: "true"
+      OPENCLAW_ALLOWED_ORIGINS_JSON: '["http://openclaw:8080"]'
+      OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK: "false"
+      OPENCLAW_ALERT_PATH: /monitoring/alerts
+    secrets:
+      - openclaw_gateway_password
+      - openclaw_alert_token
+    networks:
+      - proxy-gateway
+      - relay-gateway
+      - direct
+
+  # pytest with Playwright, Chromium and Firefox; through front it signs in
+  # at the reverse proxy, through direct it is a caller the gateway does not
+  # trust
+  browser:
+    labels: *labels
+    build: browser
+    environment:
+      OPENCLAW_E2E_USER_PASSWORD: ${OPENCLAW_E2E_USER_PASSWORD}
+      OPENCLAW_E2E_ALERT_TOKEN: ${OPENCLAW_E2E_ALERT_TOKEN}
+      OPENCLAW_E2E_GATEWAY_PASSWORD_HELD: ${OPENCLAW_E2E_GATEWAY_PASSWORD_HELD}
+    networks:
+      - front
+      - direct
+
+secrets:
+  authentik_secret_key:
+    environment: OPENCLAW_E2E_AUTHENTIK_SECRET_KEY
+  authentik_db_password:
+    environment: OPENCLAW_E2E_AUTHENTIK_DB_PASSWORD
+  oidc_client_secret:
+    environment: OPENCLAW_E2E_OIDC_CLIENT_SECRET
+  oidc_cookie_secret:
+    environment: OPENCLAW_E2E_OIDC_COOKIE_SECRET
+  openclaw_gateway_password:
+    environment: OPENCLAW_E2E_GATEWAY_PASSWORD
+  openclaw_alert_token:
+    environment: OPENCLAW_E2E_ALERT_TOKEN
+
+networks:
+  # Authentik, its worker and its database
+  idp:
+    internal: true
+    labels: *labels
+  # the browser, the reverse proxy, the oauth2-proxy and Authentik
+  front:
+    internal: true
+    labels: *labels
+  # the reverse proxy and the gateway; the proxy's address is the one the
+  # gateway trusts, in the subnet tests/stack.sh derives for the checkout
+  proxy-gateway:
+    internal: true
+    labels: *labels
+    ipam:
+      config:
+        - subnet: ${E2E_SUBNET:?run the stack through tests/oidc.sh}
+  # the reverse proxy and the relay of the alert route
+  proxy-relay:
+    internal: true
+    labels: *labels
+  # the relay and the gateway, as gateway-alert-relay of docker-compose.yml
+  relay-gateway:
+    internal: true
+    labels: *labels
+  # the browser and the gateway, without the proxy
+  direct:
+    internal: true
+    labels: *labels

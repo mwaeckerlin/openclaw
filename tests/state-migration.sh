@@ -14,32 +14,31 @@
 # The former releases are the ones this image shipped: 2026.6.9 of
 # alpine/openclaw up to 1.1.1, and 2026.9.6 of openclaw/openclaw from 1.1.2.
 #
-# Needs the built image: `npm run build` (or `docker compose build
-# openclaw-gateway`). Usage: tests/state-migration.sh [<image>]
+# Tests the gateway built from this checkout under the private tag of its
+# stack, or the image given as the argument.
+# Usage: tests/state-migration.sh [<image>]
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-IMAGE="${1:-mwaeckerlin/openclaw:gateway}"
+source tests/stack.sh
+stack_use openclaw-state-migration-test
+SOURCE="${1:-the gateway of this checkout}"
+# the tag of this run, built from this checkout or from the argument
+IMAGE="${OPENCLAW_E2E_GATEWAY_IMAGE}"
 FORMER_RELEASES=(alpine/openclaw:2026.6.9 openclaw/openclaw:2026.9.6)
-PREFIX="openclaw-state-migration-test-$$"
-NETWORK="${PREFIX}"
+PREFIX="${COMPOSE_PROJECT_NAME}"
+NETWORK="${PREFIX}-network"
 STUB="${PREFIX}-stub"
 PASS=0
 FAIL=0
 declare -a FAILED_NAMES
-declare -a CONTAINERS=("${STUB}")
-declare -a VOLUMES
 
 _pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 
-cleanup() {
-    docker rm -f "${CONTAINERS[@]}" >/dev/null 2>&1
-    docker network rm "${NETWORK}" >/dev/null 2>&1
-    [[ ${#VOLUMES[@]} -gt 0 ]] && docker volume rm "${VOLUMES[@]}" >/dev/null 2>&1
-}
-trap cleanup EXIT
+stack_down || exit 1
+stack_trap stack_cleanup
 
 BASE_ENV=(
     -e OPENCLAW_GATEWAY_TOKEN=test-token
@@ -61,13 +60,14 @@ wait_healthy() {
     return 1
 }
 
-echo "==> State migration contract: ${IMAGE}"
+echo "==> State migration contract: ${SOURCE}"
 
-if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
-    _fail "image_present" "${IMAGE} is not built — run npm run build first"
+if [[ $# -gt 0 ]] && ! docker image inspect "$1" >/dev/null 2>&1; then
+    _fail "image_present" "$1 is not built — run npm run build first"
 else
-    docker network create "${NETWORK}" >/dev/null
-    docker run -d --name "${STUB}" --network "${NETWORK}" --entrypoint node "${IMAGE}" -e "$(cat tests/openai-stub.cjs)" >/dev/null
+    stack_product openclaw-gateway "$@" || exit 1
+    stack_network "${NETWORK}" || exit 1
+    stack_container run -d "${STACK_LABELS[@]}" --name "${STUB}" --network "${NETWORK}" --entrypoint node "${IMAGE}" -e "$(cat tests/openai-stub.cjs)" || exit 1
 
     # the configuration the former release runs with: its agent answers with
     # the model of the recording endpoint
@@ -77,58 +77,74 @@ else
         RELEASE="${FORMER##*:}"
         NAME="${PREFIX}-${RELEASE}"
         VOLUME="${PREFIX}-${RELEASE}"
-        CONTAINERS+=("${NAME}")
-        VOLUMES+=("${VOLUME}")
         docker image inspect "${FORMER}" >/dev/null 2>&1 || docker pull --quiet "${FORMER}" >/dev/null
 
         # the former release writes its state: configuration, then one agent turn
-        docker run --rm -v "${VOLUME}:/home/node/.openclaw" --entrypoint node "${FORMER}" \
-            -e "require('fs').writeFileSync(require('os').homedir() + '/.openclaw/openclaw.json', process.argv[1])" "${FORMER_CONFIG}" >/dev/null 2>&1
-        TURN=$(docker run --rm --network "${NETWORK}" -v "${VOLUME}:/home/node/.openclaw" --entrypoint node "${FORMER}" \
+        if ! stack_volume "${VOLUME}"; then
+            _fail "state_of_${RELEASE}_written" "the volume ${VOLUME} could not be created as this run's"
+            continue
+        fi
+        if ! WRITTEN=$(docker run --rm "${STACK_LABELS[@]}" -v "${VOLUME}:/home/node/.openclaw" --entrypoint node "${FORMER}" \
+            -e "require('fs').writeFileSync(require('os').homedir() + '/.openclaw/openclaw.json', process.argv[1])" "${FORMER_CONFIG}" 2>&1); then
+            _fail "state_of_${RELEASE}_written" "the former release could not write its configuration: $(echo "${WRITTEN}" | tail -n 5)"
+            continue
+        fi
+        TURN=$(docker run --rm "${STACK_LABELS[@]}" --network "${NETWORK}" -v "${VOLUME}:/home/node/.openclaw" --entrypoint node "${FORMER}" \
             openclaw.mjs agent --local --agent main --message "Reply with exactly: pong" --json 2>&1)
-        SESSIONS_BEFORE=$(docker run --rm --network none -v "${VOLUME}:/home/node/.openclaw" --entrypoint node "${FORMER}" \
+        TURN_STATUS=$?
+        SESSIONS_BEFORE=$(docker run --rm "${STACK_LABELS[@]}" --network none -v "${VOLUME}:/home/node/.openclaw" --entrypoint node "${FORMER}" \
             openclaw.mjs sessions --json 2>&1)
-        if [[ "${TURN}" != *pong* || "${SESSIONS_BEFORE}" != *agent:main* ]]; then
-            _fail "state_of_${RELEASE}_written" "the former release held no agent turn: $(echo "${TURN}" | tail -n 10) — sessions: $(echo "${SESSIONS_BEFORE}" | tail -n 5)"
+        SESSIONS_BEFORE_STATUS=$?
+        if [[ ${TURN_STATUS} -ne 0 || ${SESSIONS_BEFORE_STATUS} -ne 0 || "${TURN}" != *pong* || "${SESSIONS_BEFORE}" != *agent:main* ]]; then
+            _fail "state_of_${RELEASE}_written" "the former release held no agent turn (exit ${TURN_STATUS}): $(echo "${TURN}" | tail -n 10) — sessions (exit ${SESSIONS_BEFORE_STATUS}): $(echo "${SESSIONS_BEFORE}" | tail -n 5)"
             continue
         fi
 
         # the gateway image starts on the state of the former release
-        docker run -d --name "${NAME}" --network none -v "${VOLUME}:/home/node/.openclaw" "${BASE_ENV[@]}" "${IMAGE}" >/dev/null
-        if wait_healthy "${NAME}"; then
+        NAME_ID=""
+        if stack_container run -d "${STACK_LABELS[@]}" --name "${NAME}" --network none -v "${VOLUME}:/home/node/.openclaw" "${BASE_ENV[@]}" "${IMAGE}" \
+            && NAME_ID="${STACK_CONTAINER}" && wait_healthy "${NAME_ID}"; then
             _pass "state_of_${RELEASE}_migrated"
         else
-            _fail "state_of_${RELEASE}_migrated" "$(docker logs --tail 30 "${NAME}" 2>&1)"
+            _fail "state_of_${RELEASE}_migrated" "$(stack_logs "${NAME_ID}" 30)"
             continue
         fi
 
-        SESSIONS_AFTER=$(docker exec "${NAME}" node openclaw.mjs sessions --json 2>&1)
-        if [[ "${SESSIONS_AFTER}" == *agent:main* ]]; then
+        SESSIONS_AFTER=$(docker exec "${NAME_ID}" node openclaw.mjs sessions --json 2>&1)
+        SESSIONS_AFTER_STATUS=$?
+        if [[ ${SESSIONS_AFTER_STATUS} -eq 0 && "${SESSIONS_AFTER}" == *agent:main* ]]; then
             _pass "session_of_${RELEASE}_kept"
         else
-            _fail "session_of_${RELEASE}_kept" "$(echo "${SESSIONS_AFTER}" | tail -n 10)"
+            _fail "session_of_${RELEASE}_kept" "exit ${SESSIONS_AFTER_STATUS}: $(echo "${SESSIONS_AFTER}" | tail -n 10)"
         fi
 
         # the migration rewrites openclaw.json and keeps a backup of it
-        STORED=$(docker exec "${NAME}" sh -c 'cat "$HOME"/.openclaw/openclaw.json*' 2>&1)
-        if [[ "${STORED}" != *test-token* && "${STORED}" == *'${OPENCLAW_GATEWAY_TOKEN}'* ]]; then
+        STORED=$(docker exec "${NAME_ID}" sh -c 'cat "$HOME"/.openclaw/openclaw.json*' 2>&1)
+        STORED_STATUS=$?
+        if [[ ${STORED_STATUS} -eq 0 && "${STORED}" != *test-token* && "${STORED}" == *'${OPENCLAW_GATEWAY_TOKEN}'* ]]; then
             _pass "no_token_after_migration_of_${RELEASE}"
+        elif [[ ${STORED_STATUS} -ne 0 ]]; then
+            _fail "no_token_after_migration_of_${RELEASE}" "openclaw.json or its backup could not be read (exit ${STORED_STATUS}): $(tail -n 3 <<< "${STORED}")"
         else
             _fail "no_token_after_migration_of_${RELEASE}" "openclaw.json or its backup holds the token or lacks its placeholder"
         fi
 
         # the log is read whole before it is searched: under pipefail, a grep
         # that stops at its first hit fails the docker logs that still writes
-        docker restart "${NAME}" >/dev/null
         HEALTHY=""
-        wait_healthy "${NAME}" && HEALTHY=yes
-        LOG=$(docker logs "${NAME}" 2>&1)
-        if [[ -n "${HEALTHY}" && "${LOG}" == *"state already migrated"* ]]; then
+        LOG=""
+        LOG_STATUS=1
+        if docker restart "${NAME_ID}" >/dev/null; then
+            wait_healthy "${NAME_ID}" && HEALTHY=yes
+            LOG=$(docker logs "${NAME_ID}" 2>&1)
+            LOG_STATUS=$?
+        fi
+        if [[ -n "${HEALTHY}" && ${LOG_STATUS} -eq 0 && "${LOG}" == *"state already migrated"* ]]; then
             _pass "restart_after_${RELEASE}_without_migration"
         else
-            _fail "restart_after_${RELEASE}_without_migration" "$(grep -A6 -E 'Migrating OpenClaw State|state (already )?migrated|WARN: openclaw doctor' <<<"${LOG}")"
+            _fail "restart_after_${RELEASE}_without_migration" "log read with exit ${LOG_STATUS}: $(grep -A6 -E 'Migrating OpenClaw State|state (already )?migrated|WARN: openclaw doctor' <<<"${LOG}")"
         fi
-        docker rm -f "${NAME}" >/dev/null 2>&1
+        stack_rm "${NAME_ID}" || _fail "container_removed_in_the_run" "the gateway ${NAME_ID} stays"
     done
 fi
 

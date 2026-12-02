@@ -1,32 +1,12 @@
-# Simple Secure OpenClaw in SSH Sandbox
+# OpenClaw with an SSH sandbox
 
+Run OpenClaw with commands and development work in a separate SSH sandbox. The gateway connects the models and chat channels; dedicated services hold the credentials the sandbox uses through MCP and the OpenCode gateway.
 
-Combine OpenClaw with Security and Easiness! Run out of the box a secure docker based sandboxed OpenClaw, locally or in a cloud.
+A single Compose stack connects the Control UI, a development sandbox, optional container builds, shared memory and monitoring alerts. Operators configure it through environment variables and Docker secrets. Users can delegate development to OpenCode and reopen a provider sign-in page directly from the conversation.
 
-## No Token for the AI
+This deployment requires an operator familiar with Docker, networks and credentials. Read [Security](#security) before exposing the gateway beyond the local machine.
 
-The AI agent never sees a token, a password or an API key, and it has no tool to ask you for one. Every credential stays in the gateway, which uses it on the agent's behalf; the agent works in a separate sandbox container that holds none. Each point below is enforced by the default configuration and checked by a test ([TESTS.md](TESTS.md)):
-
-- The agent's commands and file tools run in the SSH sandbox, which receives no credential; its only key is the SSH public key.
-- The agent has no tool to request a credential (`secrets` is denied), no tool that runs commands in the gateway (elevated mode is off), and no gateway, browser or web tool in its sandboxed sessions.
-- The configuration file on the volume holds `${VARIABLE}` placeholders, never a token; OpenClaw fills them from the gateway's environment.
-- LiteLLM, Hindsight and the channel integrations take their keys as Docker secrets of the gateway.
-- The MCP bridge the sandbox uses removes tokens from every answer, also from log lines, including Telegram, Slack, GitHub and Discord tokens.
-
-No configuration can stop a language model from writing a question into the chat. The agent is instructed never to ask for a credential and never to accept one; you still never send one. See [Your Part](#your-part) for this and for the settings that switch the protection off.
-
-It has never been so easy to run a *secure* sandboxed pre-configured OpenClaw:
-
-1. get an [OpenAI token](https://platform.openai.com/api-keys) (or use [LiteLLM](https://docs.litellm.ai/docs/))
-2. write some [configuration variables in `.env`](#local-development-setup)
-3. run `npm start`
-4. open: [`http://localhost:18789/`](http://localhost:18789/)
-
-- **Target audience:** Security aware **developer** with some basic docker know how. Everybody else: **Keep your hands away from OpenClaw!**
-
-All features are listed in [FEATURES.md](FEATURES.md), all tests in [TESTS.md](TESTS.md). The sandbox builds on [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base); docker-in-docker runs the rootless [mwaeckerlin/dockindock](https://github.com/mwaeckerlin/dockindock), which needs no host configuration.
-
-![](doc/overview.svg)
+![Gateway and SSH sandbox](doc/overview.svg)
 
 <details>
 <summary>PlantUML source</summary>
@@ -49,66 +29,622 @@ cloud Docker {
 
 </details>
 
-## Security Model
+<a id="use"></a>
 
-The primary security mechanism is **strict isolation**: The AI runs in a dedicated sandbox container that contains only its tools and workspace — no host secrets, no production data, no unrelated resources.
+## Usage
 
-### Segregation in Container
+### Chat
 
-- **Isolation in Segregated Container** — The gateway controls access and secrets. The agent has no direct access to the gateway (no tokens, no secrets). The agent cannot access files or variables or secrets defined on the gateway. *Never expose any secret to the sandbox!*
-- **Access through MCP** — Where the SSH sandboxed agent cannot get access from the gateway, we add an MCP server that holds the token in a segregated container.
-- **Container hardening** — `no-new-privileges`, `pids_limit: 256` against escalation and fork bombs
+Open the address supplied by the operator. The default local Control UI is [http://localhost:18789/](http://localhost:18789/). In token mode, enter the gateway token in the Control UI's sign-in field and press Enter. In a deployment configured for [OIDC sign-in](#oidc-sign-in), use the identity provider account the operator has admitted.
 
-### Network Isolation
+If the browser requests device approval, the operator approves it on the gateway. Write the task in the chat composer and press Enter. Configured chat channels provide another way to talk to the same gateway.
 
-- **Network isolation** — Containers communicate on segregated internal networks. Every two containers have their own network.
-- **Network Encryption** (production) — When going to production, *encrypt the networks* (e.g. encrypted overlay in docker swarm: for all networks set `networks.<network>.driver_opts.encrypted: "true"`, or add a service mesh)
-- **No port over-exposure** — Only port 18789 (UI/API) is published, bound to `127.0.0.1` by default (override with `OPENCLAW_GATEWAY_BIND_ADDRESS`) for *local testing only*; internal ports stay internal. If you attach chat tool, such as [Telegram](https://telegram.org/), you can even close that port. You can then reach your OpenClaw through Telegram. *Do not expose 18789 to the Internet without further protection.* You may add e.g. [Traefik](https://doc.traefik.io/traefik/) service and an [Authentik proxy-provider outpost](https://docs.goauthentik.io/add-secure-apps/outposts) in front of OpenClaw when you want to access it through the internet.
+Keep API keys, passwords and private keys out of the conversation. The operator configures service credentials; the agent uses the services made available to it. If a credential reaches the conversation, revoke it.
 
-Note: If networks are neither segregated nor encrypted, the agent can *sniff for secrets* on the shared or unencrypted network. So network isolation is crucial, and encryption is highly recommended at least in production.
+### Subscription login
 
-### Secrets
+When the operator configures a LiteLLM subscription sign-in address, the sidebar contains **Subscription login**. Open it and select **Sign in at LiteLLM**. The provider sign-in page opens in a new browser tab; the Control UI stays open. The page also shows the address for copying.
 
-- **Secrets** (production) — Use docker secrets instead of environment variables in docker swarm (or use a vault such as Hashicorps to deploy in e.g. Kubernetes). Docker mounts each secret as `/run/secrets/secret-name`, and the gateway exports it to the OpenClaw environment as `SECRET_NAME`.
+A failed subscription model can add its sign-in link to the chat. The notice identifies a failed model call; an expired sign-in is one possible cause. Sign in again when needed, then submit the task again. The operator configures the address and permitted plugin pages under [Subscription login settings](#subscription-login-settings).
 
-### Additional Tools and Segregations
+### Development tasks
 
-- **Docker-in-Docker isolation** — The agent runs docker commands against a dedicated rootless Docker daemon ([mwaeckerlin/dockindock](https://github.com/mwaeckerlin/dockindock)), segregated from your own docker installation. The daemon runs as an unprivileged user, so a break out of an inner container yields no root process. Restart the container to restore it; no host data is in danger.
-- **OpenClaw-MCP-Gateway** — The project [mwaeckerlin/openclaw-mcp-gateway](https://github.com/mwaeckerlin/openclaw-mcp-gateway) runs an MCP server to give the sandbox limited access to the gateway to execute some safe `openclaw` CLI commands. It helps for self analysis and allows to setup cron jobs. Only the MCP server holds the gateway token, the sandbox has no access to the token.
-- **MCP-Github** — The project [mwaeckerlin/mcp-github](https://github.com/mwaeckerlin/mcp-github) gives the sandbox access to the GitHub API. Only the MCP server holds the GitHub token, the sandbox has no access to the token.
+Give the agent the repository, goal and acceptance criteria. Its packaged skill delegates software changes to OpenCode. By default, OpenCode works on the checkout in the agent's sandbox. Ask for the central OpenCode server when the work should be followed or taken over in its web interface; that server uses its own workspace.
 
-### Hardened OpenClaw Setup
+The agent can continue an existing delegated session. The operator configures the local gateway and central server under [OpenCode](#opencode).
 
-- **Workspace restriction** (`tools.fs.workspaceOnly: true`) — File tools limited to the sandbox workspace.  
-  **Note:** The `workspaceOnly` setting restricts OpenClaw's **file tools** to the workspace. However, `exec`/shell commands can still read container system files (e.g. `/etc/passwd`, `/proc`). This is acceptable because the sandbox is an isolated container — there are no host secrets inside it.
-- **Loop detection** (`loopDetection`) — Circuit breaker against tool/agent loops. That's more to prevent token over spending.
+### Monitoring alerts
 
-### `strictHostKeyChecking: false`
+With alert delivery configured, Grafana and Alertmanager can post notes into the chat without a model call. The default destination is the main session, so alerts can still appear when its model fails. A note may include a subscription sign-in link when its text or model labels identify a subscription model.
 
-Acceptable in a controlled internal Docker network where DNS is managed by Docker. For production hardening, consider pinning host keys.
+The operator configures authentication, payloads and network access under [Alerts](#alerts).
 
-### Your Part
+## Administration
 
-The protection holds with the defaults of this image. These actions remove it, and each is your own decision:
+### Installation
 
-- **Sending a credential to the agent.** No language model can be prevented from asking a question in the chat, and whatever you type into a chat reaches the model and its transcript. Never send a token or a password to the agent, not even when it asks; if it happened, revoke that credential at once. Credentials belong into the gateway as Docker secrets.
-- **Overriding the tool policy.** `OPENCLAW_TOOLS_ELEVATED_ENABLED=true` lets the agent run commands in the gateway, where every token lies in the environment. `OPENCLAW_TOOLS_DENY_JSON` without `"secrets"` gives the agent the tool to request credentials. `OPENCLAW_AGENT_SANDBOX_MODE` other than `all`, `OPENCLAW_TOOLS_JSON` and `OPENCLAW_AGENTS_JSON` replace the protected defaults as a whole. The defaults are safe; every override is yours.
-- **Putting a credential into the sandbox.** Anything in the sandbox's environment, its workspace or a volume it mounts is readable by the agent. Keep secrets out of `openclaw-sandbox` and out of the workspace.
-- **Wiring the sandbox to a credentialed service.** The agent cannot read the token of an MCP server such as `mcp-github`, but it can use everything that token permits. Give every service on the sandbox's networks a token with the smallest scope that does the job.
+The local setup uses Docker Compose and an owner-readable `.env` file. It publishes the Control UI on loopback by default.
 
-### Documented Security Trade-offs
+#### Credentials
 
-These defaults trade security for local out-of-the-box usability. All are overridable via environment variables; review them before any non-local deployment:
+For the OpenAI setup below, store an [OpenAI API key](https://platform.openai.com/api-keys) in `OPENAI_API_KEY`. The commands generate the gateway token and SSH key pair:
 
-- **Control UI relaxations** — `dangerouslyAllowHostHeaderOriginFallback` defaults to `true` (`OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK`), so the Control UI accepts the browser without a configured origin. Behind a public reverse proxy, set it to `false` and configure `OPENCLAW_ALLOWED_ORIGINS_JSON`. Since OpenClaw 2026.9, device pairing of the Control UI can no longer be switched off: a new browser is approved once, with the request id that `docker compose exec openclaw-gateway openclaw devices list` shows, by `docker compose exec openclaw-gateway openclaw devices approve <requestId>`. OpenClaw also logs this flag as a dangerous config flag on every start.
-- **No trusted proxy** — `trustedProxies` defaults to `[]` (`OPENCLAW_TRUSTED_PROXIES_JSON`). OpenClaw refuses a client from a trusted address that sends no forwarded client headers, so a trusted range covering the docker networks would lock out the containers of this stack that talk to the gateway directly, such as the MCP gateway. Behind a reverse proxy, set exactly its address, e.g. `OPENCLAW_TRUSTED_PROXIES_JSON='["172.18.0.5/32"]'`; the gateway then reads the client address from the proxy's forwarded headers.
-- **ACPX `permissionMode: approve-all`** — the gateway-side GitHub/Gitea MCP servers auto-approve all tool calls; the effective permission boundary is the scope of the token you provide (`OPENCLAW_GITHUB_TOKEN`/`OPENCLAW_GITEA_TOKEN`). Use minimal-scope tokens.
-- **Chat channel policies** — all channels default to `dmPolicy: pairing` (unknown peers must be approved before the agent reacts); Telegram groups require an explicit mention by default. Loosening this (e.g. `OPENCLAW_TELEGRAM_DM_POLICY=open`) means anyone who finds your bot can drive the agent.
-- **DinD without TLS** (`DOCKER_TCP_PORT: "2375"`) — the isolated Docker daemon listens unauthenticated on plain TCP, but only on the segregated `sandbox-dind` network, where the sandbox controls that daemon by design (see the DinD security warning below).
+```bash
+(umask 077
+  ssh-keygen -t ed25519 -f openclaw-key -N "" -C "openclaw-sandbox"
+  cat > .env <<EOF
+OPENCLAW_GATEWAY_TOKEN=$(pwgen 40 1)
+OPENCLAW_SANDBOX_SSH_PUBLIC_KEY=$(cat openclaw-key.pub)
+OPENCLAW_SANDBOX_SSH_PRIVATE_KEY=$(sed -z 's/\n/\\n/g' openclaw-key)
+OPENAI_API_KEY=sk-...[PLACE-TOKEN-HERE]
+EOF
+  rm openclaw-key openclaw-key.pub)
+```
 
-## Full Architecture
+The `umask 077` makes the created `.env` file readable and writable only by its owner. It contains credentials.
 
-![](doc/architecture.svg)
+#### MCP device pairing
+
+If you use the MCP gateway (enabled by default), generate a device keypair for secure gateway-to-MCP communication:
+
+```bash
+node generate-device-pairing.mjs
+```
+
+The command appends `OPENCLAW_DEVICE_IDENTITY` and `OPENCLAW_DEVICE_PAIRING` to `.env`. The MCP gateway uses the private key to authenticate, and the OpenClaw gateway pre-registers the public key so the device is trusted on first connect. The gateway imports a new pairing with `openclaw doctor --fix --non-interactive` at its start, once; a pairing it already holds is not imported again.
+
+Use `--stdout` to print the values instead of writing to `.env`.
+
+#### Start
+
+In the foreground, with the logs in real time:
+
+```bash
+npm start
+```
+
+In the background, as a daemon:
+
+```bash
+npm run start:daemon
+```
+
+Control UI: `http://localhost:18789/`
+
+The local setup uses plain HTTP and binds the gateway port to `127.0.0.1`. For access from another machine, use a TLS reverse proxy and restrict direct access to the gateway port.
+
+### Operation
+
+#### Upgrades
+
+A new image can include a new OpenClaw release and a state migration. Before starting the gateway, the entrypoint runs `openclaw doctor --fix --non-interactive` for existing state when the release marker differs, or when a new device pairing must be imported. It records a successful conversion in `.migrated-release`. If Doctor reports an incomplete migration, startup logs a warning and the next start tries again. A fresh installation without state or pairing needs no migration. Doctor reports pre-migration SQLite backups during conversion, using names such as `state/openclaw.sqlite.pre-startup-migration-<uuid>.bak`. Check the reported path and keep a verified backup of the deployment's named volumes before upgrading.
+
+#### Logs and health
+
+Inspect service status and gateway logs on the deployment host:
+
+```sh
+docker compose ps
+docker compose logs --tail 100 openclaw-gateway
+```
+
+The image health check requests `/healthz` on `127.0.0.1:18789` inside the gateway. A `tailnet` bind does not answer that loopback check. The default log level is `info`; use `OPENCLAW_LOGGING_LEVEL` to change it and review the sensitive-log trade-off in [Security](#security).
+
+#### Stop
+
+```sh
+npm stop
+```
+
+This runs `docker compose down`. The named volumes retain gateway state, sandbox workspaces and inner Docker data. The stack declares `openclaw-config`, `openclaw-workspace` and `openclaw-docker`; a backup and restore must account for all data used by the deployment.
+
+### Configuration
+
+The gateway renders its configuration from environment variables at startup. The variables below select defaults and integrations; whole-section JSON overrides replace the corresponding template sections. `OVERWRITE_CONFIG=false` preserves the existing active file on the volume. A value that is not valid for its variable, such as an SSH host that starts with `-`, stops the gateway at its start with a message naming the variable.
+
+#### Automatic secret mapping
+
+The gateway entrypoint iterates over all files in `/run/secrets/` and exports each as an environment variable. The filename is uppercased and dashes are replaced by underscores, e.g.:
+
+| Environment Variable | Secret Name | Alternative Secret Name |
+|---|---|---|
+| `OPENAI_API_KEY` | `openai_api_key` | `openai-api-key` |
+| `OPENCLAW_SANDBOX_SSH_PRIVATE_KEY` | `openclaw_sandbox_ssh_private_key` | `openclaw-sandbox-ssh-private-key` |
+| … | … | … |
+
+The sandbox reads its public key from `OPENCLAW_SANDBOX_SSH_PUBLIC_KEY`, and where that is not set, from `/run/secrets/openclaw_sandbox_ssh_public_key`; the sandbox maps no other secret.
+
+Every mounted gateway secret is exported with this naming conversion. Its value takes precedence over an environment variable of the same name.
+
+The template's credential fields keep placeholders such as `"botToken": "${OPENCLAW_TELEGRAM_BOT_TOKEN}"`. OpenClaw resolves them from the gateway environment when it loads the configuration. Keep this placeholder form in JSON overrides too; a literal credential supplied through a whole-section override is stored as supplied.
+
+#### Core configuration
+
+| Variable | Required | Description |
+|---|---|---|
+| `OPENCLAW_GATEWAY_TOKEN` | yes, unless `OPENCLAW_GATEWAY_AUTH_MODE=trusted-proxy` | Shared secret for Control UI; with the sign-in of [OIDC Sign-in](#oidc-sign-in) it must stay unset |
+| `OPENCLAW_SANDBOX_SSH_PUBLIC_KEY` | yes | SSH public key (ed25519) for sandbox access |
+| `OPENCLAW_SANDBOX_SSH_PRIVATE_KEY` | yes | SSH private key, `\n`-encoded (gateway → sandbox) |
+
+#### Feature configuration
+
+| Variable | Required | Description |
+|---|---|---|
+| `OPENAI_API_KEY` | no | Enables the OpenAI provider and supplies Whisper's key when no Whisper override is set; primary-model selection follows the provider order under [LiteLLM configuration](#litellm-configuration) |
+| `OPENROUTER_API_KEY` | no | Enables OpenRouter; takes precedence over OpenAI, Anthropic and Google for automatic primary-model selection |
+| `ANTHROPIC_API_KEY` | no | Enables Anthropic and its model discovery |
+| `GEMINI_API_KEY` | no | Enables the Google provider and Gemini model discovery |
+| `GOOGLE_API_KEY` | no | Supplies `GEMINI_API_KEY` when the latter is unset |
+| `OPENCLAW_WHISPER_API_KEY` | no | Whisper API key override; if unset and `OPENAI_API_KEY` is set, the rendered configuration uses `OPENAI_API_KEY` for Whisper |
+| `OVERWRITE_CONFIG` | no | Writes the rendered template when unset or set to `true`, `1`, `yes` or `on`. `false` retains an existing active file; a missing file is always created. Catalog normalization, configured model discovery and startup migration still run. Configure the deployment through environment variables and section overrides |
+| `OPENCLAW_GATEWAY_BIND` | no | Interface the gateway listens on inside its container: `lan` (default, all interfaces, needed for the published port and for the other containers of the stack), `loopback`, `tailnet`, `auto` or `custom`; also applies when `OPENCLAW_GATEWAY_JSON` sets no `bind`. The health check asks `127.0.0.1`, so with `tailnet` the container reports unhealthy |
+| `OPENCLAW_SANDBOX_SSH_HOST` | no | Host name or IPv4 address of the sandbox the gateway connects to by SSH (default: `openclaw-sandbox`) |
+| `OPENCLAW_SANDBOX_SSH_USER` | no | SSH user in the sandbox (default: `somebody`, the user of `mwaeckerlin/openclaw:sandbox`; its home holds the workspaces) |
+| `OPENCLAW_SANDBOX_SSH_PORT` | no | SSH port of the sandbox, 1 to 65535 (default: `22`) |
+| `OPENCLAW_STATE_DIR` | no | OpenClaw state directory path inside the gateway container (defaults to `~/.openclaw`) |
+| `OPENCLAW_GATEWAY_PORT` | no | Published host port of the gateway (default: 18789) |
+| `OPENCLAW_GATEWAY_BIND_ADDRESS` | no | Host address the gateway port is published on; default `127.0.0.1` (loopback only). Trade-off: the Control UI uses plain HTTP token auth, so the port is not exposed beyond the local machine by default. Configure a TLS reverse proxy and restrict direct access before publishing it on another address, such as `0.0.0.0` |
+| `GITHUB_TOKEN` | no | GitHub token for the separate `mcp-github` service (sandbox-side MCP); independent from `OPENCLAW_GITHUB_TOKEN`, which enables the gateway-side ACPX GitHub MCP server |
+| `OPENCLAW_LOGGING_LEVEL` | no | Gateway log level (default: `info`). Trade-off: `debug` logs request details and may leak sensitive data into logs. Use it temporarily for diagnosis |
+| `OPENCLAW_ELEVENLABS_API_KEY` | — | ElevenLabs API key; enables TTS via ElevenLabs (otherwise Microsoft TTS) |
+| `OPENCLAW_NOTION_API_KEY` | — | Notion API key; enables Notion skill |
+| `OPENCLAW_GITHUB_TOKEN` | — | GitHub personal access token; enables GitHub MCP server via ACPX (token stays gateway-side, sandbox only sees MCP tools) |
+| `MCP_GITHUB_URL` | no (compose default) | MCP GitHub endpoint used from the sandbox. Default in this setup: `http://mcp-github:4000`. This value is written to `/etc/environment` by the sandbox entrypoint so the non-root SSH user can read it. |
+| `MCP_GITEA_URL` | no (empty) | MCP Gitea endpoint used from the sandbox, such as `http://mcp-gitea:4000`; written to `/etc/environment` like `MCP_GITHUB_URL`. Empty: the agent's SSH sessions get no such variable |
+| `MCP_GITLAB_URL` | no (empty) | MCP GitLab endpoint used from the sandbox, such as `http://mcp-gitlab:4000`; written to `/etc/environment` like `MCP_GITHUB_URL`. Empty: the agent's SSH sessions get no such variable |
+| `OPENCLAW_GITEA_HOST` | — | Gitea host URL for ACPX MCP server setup |
+| `OPENCLAW_GITEA_TOKEN` | — | Gitea personal access token; enables Gitea MCP server via ACPX |
+| `OPENCLAW_GITEA_INSECURE` | — | Optional Gitea MCP setting (`GITEA_INSECURE`) |
+| `OPENCLAW_TRELLO_API_KEY` | — | Trello API key; enables Trello skill |
+| `OPENCLAW_TELEGRAM_BOT_TOKEN` | — | Telegram bot token; enables Telegram channel |
+| `OPENCLAW_DISCORD_BOT_TOKEN` | — | Discord bot token; enables Discord channel |
+| `OPENCLAW_SLACK_BOT_TOKEN` | — | Slack bot token; enables Slack channel |
+| `OPENCLAW_SLACK_APP_TOKEN` | — | Slack app token for socket mode (`channels.slack.appToken`) |
+| `OPENCLAW_BRAVE_API_KEY` | — | Brave Search API key; enables Brave plugin (else DuckDuckGo, which OpenClaw installs from npm on the first start) |
+| `OPENCLAW_GOOGLECHAT_SERVICE_ACCOUNT_JSON` | — | Google Chat service account JSON; enables Google Chat channel |
+| `OPENCLAW_GOOGLECHAT_SERVICE_ACCOUNT_FILE` | — | Path to Google Chat service account file |
+| `OPENCLAW_MATTERMOST_BOT_TOKEN` | — | Mattermost bot token; enables Mattermost channel |
+| `OPENCLAW_MATTERMOST_BASE_URL` | — | Mattermost base URL |
+| `OPENCLAW_MATRIX_HOMESERVER` | — | Matrix homeserver URL |
+| `OPENCLAW_MATRIX_ACCESS_TOKEN` | — | Matrix access token; enables Matrix channel |
+| `OPENCLAW_MSTEAMS_APP_ID` | — | Microsoft Teams app ID |
+| `OPENCLAW_MSTEAMS_APP_PASSWORD` | — | Microsoft Teams app password |
+| `OPENCLAW_MSTEAMS_TENANT_ID` | — | Microsoft Teams tenant ID |
+| `OPENCLAW_IRC_NICKSERV_PASSWORD` | — | IRC NickServ password |
+
+#### LiteLLM configuration
+
+When `LITELLM_BASE_URL`, `LITELLM_API_KEY` or `LITELLM_MASTER_KEY` is set, the template enables LiteLLM and selects `litellm/openrouter/~moonshotai/kimi-latest` by default. An explicit `OPENCLAW_PRIMARY_MODEL` takes precedence. Otherwise the template selects the first configured provider in this order: OpenRouter, OpenAI, Anthropic, Google. Their default models are `openrouter/~moonshotai/kimi-latest`, `openai/gpt-4.6`, `anthropic/claude-opus-4.6` and `google/gemini-3.1-pro-preview`, respectively.
+
+Without a key in the gateway: set only `LITELLM_BASE_URL` to a proxy in front of LiteLLM that puts the credential (a scoped virtual key) into the `Authorization` header. OpenClaw sends no provider request without some key, so the gateway sends the fixed public value `Bearer proxy-supplied`, which the proxy replaces; model discovery sends no header. The gateway container then needs no `litellm_master_key` secret.
+
+| Variable | Default | Description |
+|---|---|---|
+| `LITELLM_MASTER_KEY` | — | Bearer token for LiteLLM API authentication; leave unset when a proxy adds the credential |
+| `LITELLM_API_KEY` | — | Scoped LiteLLM virtual key, e.g. as Docker secret `litellm_api_key`; takes precedence over `LITELLM_MASTER_KEY` |
+| `LITELLM_URL` | `LITELLM_BASE_URL` | Base URL of LiteLLM for model discovery |
+| `LITELLM_BASE_URL` | `http://litellm:4000` | Base URL for connecting to LiteLLM; enables the provider on its own |
+
+#### Subscription login settings
+
+LiteLLM with the plugin [litellm-mysubs](https://pypi.org/project/litellm-mysubs/) serves models through the subscription of a provider account, such as ChatGPT, under names that start with `mysubs/`. Such a model fails when the login of that account expired, and the operator signs in again on the page `/mysubs` of LiteLLM. The gateway shows where:
+
+The **Subscription login** tab shows **Sign in at LiteLLM** and the configured address. The link opens a new browser tab. This plugin supplies a native Control UI page; its existing browser suite exercises it on `http://127.0.0.1:18789/`. Use HTTPS when providing access beyond the local host. 
+In the chat, an errored call to a model matching `OPENCLAW_SUBSCRIPTION_MODEL_PREFIX` creates the configured sign-in notice once per session and run. The plugin posts it into that session without starting an agent run and appends it to the next outgoing chat-platform message, within its pending-notice window. A message that already contains the link remains unchanged.
+
+OpenClaw's `model_call_ended` hook reports the provider, model, duration, outcome and call metadata, including `runId` (`/app/docs/plugins/hooks/prompt-and-session.md` in the image). It supplies no provider error text. The plugin identifies a failed subscription model call by its model name and outcome alone, and the note says that the subscription *may* need a new login: a model of the subscription that fails for another reason, such as a rate limit, gets the same note.
+
+An authentication or billing failure can make OpenClaw temporarily disable a credential. Other LiteLLM models using that credential can be affected too. The bundled OpenClaw documentation scales ordinary cooldowns by the profile's recent error count: 30s after the first failure, 1min after the second and 5min from the third, capped there. Rate limits use the provider's timing separately. Billing and permanent-authentication failures initially disable the credential for 10min. A disabled inline key cannot make another model request until its window expires. A request that makes no model call creates no new model-failure notice. Check the gateway diagnostics when a credential remains disabled after signing in again. See `/app/docs/concepts/model-failover.md` in the image.
+
+| Variable | Default | Description |
+|---|---|---|
+| `LITELLM_SUBSCRIPTION_LOGIN_URL` | — | Address of the login page, such as `https://litellm.example.org/mysubs`; switches on the tab and the note. Surrounding whitespace is trimmed first. The address must start with `http://` or `https://`, name a host, carry no user name or password, no space or control character and no port 0, or the gateway stops at its start with a message that names the variable and the reason |
+| `OPENCLAW_SUBSCRIPTION_MODEL_PREFIX` | `mysubs/` | Start of the model names that are subscription models; the name may carry the provider in front (`litellm/mysubs/openai-codex/gpt-5.5`) |
+| `OPENCLAW_CONTROL_UI_CUSTOM_PLUGINS` | `true` with `LITELLM_SUBSCRIPTION_LOGIN_URL`, else unset | `gateway.controlUi.experimental.customPlugins`: whether the Control UI runs the native pages of installed plugins, the page of the tab among them. Trade-off: native pages run with the rights of the logged-in operator; the Dockerfile adds `litellm-subscription`. Plugins installed at startup or through `PLUGINS` get the same native-page rights. `false` keeps the note in the chat and leaves the tab without its page |
+
+#### Alerts
+
+With `OPENCLAW_ALERT_TOKEN` set, best as the Docker secret `openclaw_alert_token`, the gateway takes alerts of [Grafana](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/webhook-notifier/) and [Alertmanager](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config) and writes each as a note into the chat of `OPENCLAW_ALERT_SESSION_KEY`. No model is asked: the alert also arrives while the subscription model is the one that fails. Where a label value of an alert starts with `OPENCLAW_SUBSCRIPTION_MODEL_PREFIX`, or the message text contains that prefix, the note ends with the login link of the previous section.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCLAW_ALERT_TOKEN` | — | Token of the route, best the Docker secret `openclaw_alert_token`; switches the route on. A trailing newline of the secret file is dropped |
+| `OPENCLAW_ALERT_PATH` | `/alerts` | Path of the route, an absolute URL path. When `OPENCLAW_ALERT_TOKEN` and `OPENCLAW_HOOKS_TOKEN` are both set, it must be neither `OPENCLAW_HOOKS_PATH` nor a path below it |
+| `OPENCLAW_ALERT_SESSION_KEY` | `agent:main:main` | Session whose chat shows the alerts, by default the main session of the agent `main`. A missing session is created |
+
+The route:
+
+- **URL:** `POST http://openclaw-alert-relay:8080/alerts` from a container on the network `gateway-grafana` of this stack (`<project>_gateway-grafana`, `openclaw_gateway-grafana` for a stack started in the directory `openclaw`), or `http://127.0.0.1:18789/alerts` on the gateway host. The path follows `OPENCLAW_ALERT_PATH` on both.
+- **Auth:** `Authorization: Bearer <OPENCLAW_ALERT_TOKEN>`. A request without it, with another token or with the token in the query gets 401.
+- **Payload:** `Content-Type: application/json`, one of: the webhook of a Grafana contact point (its `title` and `message`), the webhook of Alertmanager (`alerts` with `status`, `labels.alertname`, `annotations.summary` or `annotations.description` and `generatorURL`), or `{"text": "<message>"}`. Up to 1MB; at most 20 alerts are listed. Alert text longer than 4000 characters is cut and marked shortened; a subscription sign-in hint can follow it.
+- **Answer:** 200 `{"ok": true, "sessionKey": "agent:main:main"}`; 400 with the reason for JSON without text or alerts, 405 for another method than POST, 415 for a request without a JSON content type, 502 when the chat cannot be reached, reporting delivery failure to the sender.
+
+Alertmanager, with the token as the file of a Docker secret:
+
+```yaml
+receivers:
+  - name: openclaw
+    webhook_configs:
+      - url: http://openclaw-alert-relay:8080/alerts
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/openclaw_alert_token
+```
+
+Grafana: a contact point of the integration *Webhook* with the URL `http://openclaw-alert-relay:8080/alerts`, the method `POST`, and in its optional settings the authorization scheme `Bearer` with the token as credentials (`authorization_scheme` and `authorization_credentials` in provisioning files and the API).
+
+The gateway itself is not on `gateway-grafana`. The relay `openclaw-alert-relay` (image `mwaeckerlin/openclaw:alert-relay`, built on [mwaeckerlin/nginx](https://github.com/mwaeckerlin/nginx)) stands there alone and forwards the alert route, and only that address, to the gateway over the internal network `gateway-alert-relay`. Every other address answers 404 from the relay, so Grafana, Alertmanager or any container that joins the network reaches neither the Control UI nor the webhooks, the APIs or the websocket of the gateway, and the relay refuses a body above 1MB with 413. The relay takes `OPENCLAW_ALERT_PATH` from the same environment as the gateway.
+
+Trade-off: the route is open to every container on `gateway-grafana` and, with `OPENCLAW_GATEWAY_BIND_ADDRESS`, to the network the gateway port is published on; the token is the barrier, and the route does not slow down wrong guesses. Use a long random token. The gateway writes the note over its own loopback listener with `OPENCLAW_GATEWAY_TOKEN`, and in trusted-proxy mode with `OPENCLAW_GATEWAY_PASSWORD`, because OpenClaw grants a plugin of the image no in-process call of `chat.inject`; without either, no note reaches the chat and the route answers 502.
+
+#### Webhooks
+
+The webhooks of OpenClaw (`POST /hooks/wake`, `POST /hooks/agent`, see `/app/docs/automation/cron-jobs/webhooks.md` in the image) wake the agent or start an agent turn. `OPENCLAW_HOOKS_TOKEN` switches them on beside the internal hooks of the image, which `OPENCLAW_HOOKS_JSON` would replace as a whole:
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCLAW_HOOKS_TOKEN` | — | Token of the webhooks, best the Docker secret `openclaw_hooks_token`; `openclaw.json` keeps `${OPENCLAW_HOOKS_TOKEN}`. Use another token than `OPENCLAW_ALERT_TOKEN`: this one starts agent runs |
+| `OPENCLAW_HOOKS_ENABLED` | `true` | `true` or `false` |
+| `OPENCLAW_HOOKS_PATH` | `/hooks` | Absolute URL path, not `/` |
+| `OPENCLAW_HOOKS_ALLOWED_AGENT_IDS_JSON` | `["main"]` | Agents a webhook may address |
+| `OPENCLAW_HOOKS_ALLOW_REQUEST_SESSION_KEY` | `false` | `true` lets the caller choose the session |
+| `OPENCLAW_HOOKS_MAPPINGS_JSON` | — | `hooks.mappings` for paths `/hooks/<name>` |
+
+#### OIDC sign-in
+
+The Control UI can sign you in at your identity provider, such as Authentik, instead of asking for the gateway token. OpenClaw has no OpenID Connect client of its own: it takes the user from a reverse proxy that signed the visitor in (`gateway.auth.mode` `trusted-proxy`, `/app/docs/gateway/trusted-proxy-auth.md` in the image). [mwaeckerlin/reverse-proxy](https://github.com/mwaeckerlin/reverse-proxy) is such a proxy: with `OIDC_AUTH` it signs the visitor in through an [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), forwards the user as `X-Auth-Request-User` and removes that header from every request of the browser. The gateway then accepts that header from the proxy's address alone; a request with the header from another address gets 401, or 403 where it also carries forwarded client headers.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCLAW_GATEWAY_AUTH_MODE` | `token` | `token`, `password`, `none` or `trusted-proxy`; `trusted-proxy` switches the sign-in through the reverse proxy on. Another value stops the gateway at its start |
+| `OPENCLAW_TRUSTED_PROXIES_JSON` | `[]` | Addresses or CIDR ranges of the reverse proxy, such as `["172.31.250.10"]`; in trusted-proxy mode at least one, or the gateway stops at its start |
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_USER_HEADER` | `x-auth-request-user` | Header that carries the signed-in user, the one mwaeckerlin/reverse-proxy sends: the Authentik username with the subject mode "Based on the username" |
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON` | every signed-in user | Users the gateway admits, such as `["alice","bob"]`; another user gets 401 |
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE` | `false` | `true` pairs a new browser of a signed-in user at once; `false` leaves the pairing to an approval on the gateway host, as in token mode |
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE_SCOPES_JSON` | OpenClaw's `["operator.read","operator.write","operator.approvals","operator.questions"]` | Scopes of a browser paired that way; `operator.admin` here makes every signed-in user an administrator |
+| `OPENCLAW_GATEWAY_AUTH_IDENTITY_SCOPES_JSON` | — | More scopes for the sessions of single users, such as `{"alice":["operator.admin"]}`; they create no pairing |
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_REQUIRED_HEADERS_JSON` | — | Headers that must come beside the user, such as `["x-auth-request-email"]` |
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_LOOPBACK` | `false` | `true` trusts a proxy on the loopback address of the gateway's own container; every process in that container can then sign in as any user, the agent too where `OPENCLAW_AGENT_SANDBOX_MODE` lets it run there |
+| `OPENCLAW_GATEWAY_PASSWORD` | — | Password of the callers inside the gateway, best the Docker secret `openclaw_gateway_password`: the notes of [Alerts into the Chat](#alerts) and [Subscription Login](#subscription-login-settings) reach the chat with it, and so does `openclaw gateway call --password` in the container. OpenClaw takes it only from the gateway's own loopback address |
+
+With `OPENCLAW_GATEWAY_JSON` unset, the renderer applies these consistency checks in trusted-proxy mode: `OPENCLAW_GATEWAY_TOKEN` and the Docker secret `openclaw_gateway_token` must stay unset; `OPENCLAW_TRUSTED_PROXIES_JSON` must name at least one proxy; and `OPENCLAW_GATEWAY_PASSWORD` is required with `OPENCLAW_ALERT_TOKEN` or `LITELLM_SUBSCRIPTION_LOGIN_URL`. A failed check stops startup and names the relevant setting. Malformed values of the checked settings also stop startup.
+
+A compose file beside `docker-compose.yml` sets this up, with the reverse proxy and the oauth2-proxy configured for Authentik as the [README of mwaeckerlin/reverse-proxy](https://github.com/mwaeckerlin/reverse-proxy#oidc-authentication) describes; here the client id is `openclaw` and the redirect URI `https://openclaw.example.com/oauth2/callback`. The gateway port is not published, and the proxy has a fixed address on a network it shares with the gateway alone:
+
+```yaml
+services:
+  openclaw-gateway:
+    ports: !reset []
+    environment:
+      OPENCLAW_GATEWAY_AUTH_MODE: trusted-proxy
+      OPENCLAW_TRUSTED_PROXIES_JSON: '["172.31.250.10"]'
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON: '["alice"]'
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE: "true"
+      OPENCLAW_ALLOWED_ORIGINS_JSON: '["https://openclaw.example.com"]'
+      OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK: "false"
+    secrets:
+      - openclaw_gateway_password
+      - openclaw_alert_token
+    networks:
+      - proxy-openclaw
+
+  reverse-proxy:
+    image: mwaeckerlin/reverse-proxy
+    ports:
+      - "${BIND_ADDRESS:+${BIND_ADDRESS:-}:}80:8080"
+      - "${BIND_ADDRESS:+${BIND_ADDRESS:-}:}443:8443"
+    environment:
+      FORWARD: |-
+        openclaw.example.com             openclaw-gateway:18789
+        openclaw.example.com/monitoring  openclaw-alert-relay:8080
+      OIDC_AUTH: |-
+        openclaw.example.com             oauth2-proxy:4180
+        openclaw.example.com/monitoring  off
+    networks:
+      proxy-oauth2:
+      proxy-openclaw:
+        ipv4_address: 172.31.250.10
+      gateway-grafana:
+
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: https://auth.example.com/application/o/openclaw/
+      OAUTH2_PROXY_CLIENT_ID: openclaw
+      OAUTH2_PROXY_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      OAUTH2_PROXY_COOKIE_SECRET_FILE: /run/secrets/oidc_cookie_secret
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+      OAUTH2_PROXY_UPSTREAMS: static://202
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_SCOPE: openid email profile
+      OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      OAUTH2_PROXY_SESSION_COOKIE_MINIMAL: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL: "true"
+      OAUTH2_PROXY_WHITELIST_DOMAINS: auth.example.com
+    secrets:
+      - oidc_client_secret
+      - oidc_cookie_secret
+    networks:
+      - proxy-oauth2
+
+secrets:
+  openclaw_gateway_password:
+    file: secrets/openclaw_gateway_password
+  openclaw_alert_token:
+    file: secrets/openclaw_alert_token
+  oidc_client_secret:
+    file: secrets/oidc_client_secret
+  oidc_cookie_secret:
+    file: secrets/oidc_cookie_secret
+
+networks:
+  proxy-oauth2:
+  proxy-openclaw:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.250.0/28
+```
+
+A path the proxy forwards without a sign-in goes to the relay `openclaw-alert-relay` of [Alerts into the Chat](#alerts), never to the gateway port: the gateway opens its websocket on every path, so a sign-in-free path to port 18789 lets anyone reach the websocket handshake of the gateway. The relay forwards the alert route alone and answers every other address with 404. The reverse proxy forwards a base path with everything below it, so the alert route lies below that base: `OPENCLAW_ALERT_PATH=/monitoring/alerts` in `.env` moves it there, for the gateway and for its relay alike. `openclaw.example.com/monitoring off` exempts the base from the sign-in, and the reverse proxy reaches the relay over `gateway-grafana`, the network Grafana and Alertmanager of another stack join to post to `http://openclaw-alert-relay:8080/monitoring/alerts`. The webhooks of [Webhooks](#webhooks) have no relay, so they stay off any sign-in-free path of the gateway's host.
+
+Limitation: OpenClaw accepts no gateway token in trusted-proxy mode, and the MCP gateway of this stack (`openclaw-mcp-gateway`) signs in with `OPENCLAW_GATEWAY_TOKEN`. So the agent loses the `openclaw` commands of the MCP gateway while this mode is on; leave `openclaw-mcp-gateway` out of such a deployment, or keep token mode where the agent needs those commands.
+
+#### Hindsight memory
+
+[Hindsight](https://github.com/vectorize-io/hindsight) serves one MCP endpoint per memory bank, `http://<service>:8888/mcp/<bank_id>/`. The agent gets two of them as MCP servers, `hindsight-shared` and `hindsight-openclaw`:
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCLAW_HINDSIGHT_SHARED_URL` | — | MCP URL of the bank all agents share |
+| `OPENCLAW_HINDSIGHT_OWN_URL` | — | MCP URL of the bank of this agent |
+| `OPENCLAW_HINDSIGHT_TRANSPORT` | `streamable-http` | MCP transport of both servers (`streamable-http` or `sse`) |
+| `OPENCLAW_HINDSIGHT_API_KEY` | — | Key the gateway sends to both banks as `Authorization: Bearer`, e.g. as Docker secret `openclaw_hindsight_api_key` |
+
+`OPENCLAW_MCP_JSON`, when set, replaces the whole `mcp` section, the Hindsight servers included.
+
+#### OpenCode
+
+The agent hands every software development task to [OpenCode](https://opencode.ai), the coding agent, which the skill `opencode-delegation` tells it to use. OpenCode runs in two places:
+
+- **In the sandbox**, on the agent's own checkout, with the agent's tools and Docker. OpenCode comes with [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base) and reaches the models of LiteLLM and the Hindsight memory banks through the service `openclaw-opencode-gateway`, an instance of `mwaeckerlin/opencode:gateway`. The gateway holds the keys and adds them on the way, so the sandbox holds none. The agent runs `opencode run "<task>"` in the checkout; this is the default whenever `OPENCODE_GATEWAY_URL` is set.
+- **On the central OpenCode server** of the cluster, [mwaeckerlin/opencode](https://github.com/mwaeckerlin/opencode), in the server's own workspace, which the user follows in its web interface. The command `opencode-delegate "<task>"` sends the task to OpenCode's HTTP API, waits until OpenCode is done, and prints the answer into the conversation, with the session id for a follow-up (`--session <id>`). The agent takes this way when the user wants to follow or take over the work in the browser, or when no gateway is set. `opencode run --attach` reaches the server as well, but in OpenCode 1.18 it prints no answer without a terminal.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCODE_GATEWAY_URL` | `http://openclaw-opencode-gateway:8080` in the compose file | Gateway of the OpenCode in the sandbox; set on the sandbox service, whose entrypoint exports it to `/etc/environment`; empty: no OpenCode in the sandbox |
+| `OPENCODE_MODELS` | — | Comma separated model names of LiteLLM for the OpenCode in the sandbox, the first is the default; set on the sandbox service |
+| `OPENCODE_SMALL_MODEL` | *(empty)* | Model name of LiteLLM for small tasks of the OpenCode in the sandbox, such as session titles; set on the sandbox service; empty: OpenCode chooses |
+| `HINDSIGHT_SHARED_BANK` | — | Memory bank shared by all agents, MCP server `hindsight-shared` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
+| `HINDSIGHT_OWN_BANK` | — | Memory bank of this agent, MCP server `hindsight-own` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
+| `OPENCLAW_OPENCODE_URL` | — | URL of the central OpenCode server (`opencode serve`, default port 4096), e.g. `http://opencode:4096`; set on the sandbox service; empty: no delegation |
+| `OPENCLAW_OPENCODE_TIMEOUT` | `7200` | Seconds a delegated task may take before `opencode-delegate` stops waiting; set on the sandbox service |
+
+The service `openclaw-opencode-gateway` takes `LITELLM_URL` and `HINDSIGHT_URL` (defaults `http://litellm:4000` and `http://hindsight:8888`) and the key files `LITELLM_API_KEY_FILE` and `HINDSIGHT_API_KEY_FILE`, Docker secrets of its own; it shares the network `sandbox-opencode-gateway` with the sandbox and nothing else.
+
+The sandbox reaches the central server directly, so it shares a network with it, and nothing else of the stack needs to. OpenCode's optional password (`OPENCODE_SERVER_PASSWORD` on the server) never belongs into the sandbox, because the agent could read it there. Where the network between sandbox and OpenCode is not closed, put a proxy in front of OpenCode that adds the password as HTTP basic auth (user `opencode`), and point `OPENCLAW_OPENCODE_URL` at the proxy.
+
+When configured, model lists are discovered dynamically from providers:
+
+- LiteLLM: `LITELLM_URL/v1/models` updates `models.providers.litellm.models`; discovery uses `LITELLM_BASE_URL` when `LITELLM_URL` is unset.
+- OpenAI: `${OPENCLAW_OPENAI_BASE_URL:-https://api.openai.com/v1}/models` updates `models.providers.openai.models`, unless `OPENCLAW_OPENAI_MODELS_JSON` is set.
+- OpenRouter and Anthropic use their provider model-list endpoints unless their explicit model JSON lists are set.
+- Google lists models through its Gemini endpoint and keeps those that support `generateContent`. `GOOGLE_API_KEY` supplies `GEMINI_API_KEY` when the latter is unset.
+
+#### Agent and model configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCLAW_PRIMARY_MODEL` | _(auto)_ | Primary model override; without it, the template selects the first configured provider and its model as described under [LiteLLM configuration](#litellm-configuration) |
+| `OPENCLAW_IMAGE_MODEL` | _(primary)_ | Model that reads images, `provider/model` such as `litellm/vision` |
+| `OPENCLAW_COMPACTION_MODEL` | _(primary)_ | Model that summarises a long conversation, `provider/model` such as `litellm/summary` |
+| `OPENCLAW_SUBAGENT_MODEL` | _(primary)_ | Model of the sub-agents the agent starts, `provider/model` such as `litellm/coding` |
+| `OPENCLAW_HEARTBEAT_INTERVAL` | `0s` | Unset, or a zero duration such as `0s`. The inspected OpenClaw 2026.11.12 documentation describes migration from heartbeat monitors to automation jobs (`/app/docs/gateway/heartbeat.md` in the image). This deployment writes no heartbeat; any other value stops startup with a message naming the variable |
+| `OPENCLAW_TIMEOUT_SECONDS` | `300` | Agent execution timeout in seconds |
+| `OPENCLAW_MAX_CONCURRENT` | `5` | Maximum concurrent agents |
+| `OPENCLAW_CRON_ENABLED` | _(unset)_ | Writes `cron.enabled` when set; the default template omits the `cron` section when unset |
+| `OPENCLAW_BASE_PATH` | _(empty)_ | Base path for Control UI (e.g. `/openclaw` behind reverse proxy) |
+| `OPENCLAW_AGENT_SCOPE` | `agent` | Sandbox scope for agent sessions; allowed: `session`, `agent`, `shared` |
+| `OPENCLAW_DM_SCOPE` | `main` | DM scope for session routing; allowed: `main`, `per-peer`, `per-channel-peer`, `per-account-channel-peer` |
+| `OPENCLAW_SESSION_VISIBILITY` | `agent` | Session visibility for tools; allowed: `agent`, `global` |
+| `OPENCLAW_SESSION_TOOLS_VISIBILITY` | `all` | Which tools are visible in sandbox sessions; allowed: `all`, `none` |
+
+#### Plugin configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCLAW_PLUGINS_JSON` | — | Full `plugins` section as JSON |
+| `OPENCLAW_PLUGIN_ENTRIES_JSON` | — | Additional `plugins.entries` object merged into the generated config |
+| `PLUGINS` | — | Manual install spec passed to `openclaw plugins install` |
+
+Example:
+
+```bash
+OPENCLAW_PLUGIN_ENTRIES_JSON='{"matrix":{"enabled":true,"config":{"homeserver":"https://matrix.example","accessToken":"${OPENCLAW_MATRIX_ACCESS_TOKEN}"}}}'
+PLUGINS='@openclaw/matrix'
+```
+
+#### Schema root sections
+
+Each root section in `files/openclaw.json.j2` is configurable via a section JSON variable:
+
+`OPENCLAW_<SECTION>_JSON`
+
+Example:
+
+```bash
+OPENCLAW_GATEWAY_JSON='{"mode":"local","bind":"lan","port":18789,"auth":{"mode":"token","token":"${OPENCLAW_GATEWAY_TOKEN}"}}'
+```
+
+Supported section variables (from official OpenClaw schema roots):
+
+`OPENCLAW_META_JSON`, `OPENCLAW_ENV_JSON`, `OPENCLAW_WIZARD_JSON`, `OPENCLAW_DIAGNOSTICS_JSON`, `OPENCLAW_LOGGING_JSON`, `OPENCLAW_UPDATE_JSON`, `OPENCLAW_TELEMETRY_JSON`, `OPENCLAW_BROWSER_JSON`, `OPENCLAW_UI_JSON`, `OPENCLAW_SECRETS_JSON`, `OPENCLAW_AUTH_JSON`, `OPENCLAW_ACCESS_GROUPS_JSON`, `OPENCLAW_ACP_JSON`, `OPENCLAW_MODELS_JSON`, `OPENCLAW_NODE_HOST_JSON`, `OPENCLAW_AGENTS_JSON`, `OPENCLAW_WORKTREE_ROOT_JSON`, `OPENCLAW_WORKTREE_ACCELERATION_JSON`, `OPENCLAW_TOOLS_JSON`, `OPENCLAW_SECURITY_JSON`, `OPENCLAW_BINDINGS_JSON`, `OPENCLAW_BROADCAST_JSON`, `OPENCLAW_ATTACHMENTS_JSON`, `OPENCLAW_MESSAGES_JSON`, `OPENCLAW_TTS_JSON`, `OPENCLAW_COMMANDS_JSON`, `OPENCLAW_APPROVALS_JSON`, `OPENCLAW_SESSION_JSON`, `OPENCLAW_CRON_JSON`, `OPENCLAW_TRANSCRIPTS_JSON`, `OPENCLAW_HOOKS_JSON`, `OPENCLAW_CHANNELS_JSON`, `OPENCLAW_DISCOVERY_JSON`, `OPENCLAW_TALK_JSON`, `OPENCLAW_GATEWAY_JSON`, `OPENCLAW_CLOUD_WORKERS_JSON`, `OPENCLAW_DESKTOP_JSON`, `OPENCLAW_MEMORY_JSON`, `OPENCLAW_MCP_JSON`, `OPENCLAW_SKILLS_JSON`, `OPENCLAW_PLUGINS_JSON`, `OPENCLAW_SURFACES_JSON`, `OPENCLAW_PROXY_JSON`.
+
+The value is JSON, also for a root that is a single value: `OPENCLAW_WORKTREE_ROOT_JSON='"/home/node/worktrees"'`.
+
+If `OPENCLAW_<SECTION>_JSON` is set, it replaces that full section from the template. If not set, the template defaults and feature toggles apply.
+
+Plugin configurations are supported in two modes:
+
+- complete plugin section replacement via `OPENCLAW_PLUGINS_JSON`
+- additive plugin entry mapping via `OPENCLAW_PLUGIN_ENTRIES_JSON`
+
+#### Individual overrides
+
+In addition to section-level JSON overrides, common single settings can be overridden directly via environment variables.
+
+Most useful groups:
+
+- Models and providers: `OPENCLAW_MODELS_MODE`, `OPENCLAW_OPENAI_BASE_URL`, `OPENCLAW_OPENAI_MODELS_JSON`, `OPENCLAW_LITELLM_*`, `OPENCLAW_AGENT_MODELS_JSON`
+- Agent runtime: `OPENCLAW_AGENT_SANDBOX_MODE`, `OPENCLAW_AGENT_WORKSPACE_ACCESS`, `OPENCLAW_SUBAGENT_*`
+- Tools and media: `OPENCLAW_TOOLS_DENY_JSON` (default `["secrets"]`), `OPENCLAW_TOOLS_ELEVATED_ENABLED` (default `false`), `OPENCLAW_TOOLS_FS_WORKSPACE_ONLY`, `OPENCLAW_LOOP_DETECTION_*`, `OPENCLAW_MEDIA_AUDIO_*`, `OPENCLAW_TTS_*`
+- Messaging and hooks: `OPENCLAW_MESSAGES_QUEUE_*`, `OPENCLAW_COMMANDS_*`, `OPENCLAW_HOOKS_*` (the webhooks in [Webhooks](#webhooks)), `OPENCLAW_ALERT_*` ([Alerts into the Chat](#alerts))
+- Channels: `OPENCLAW_TELEGRAM_*`, `OPENCLAW_DISCORD_*`, `OPENCLAW_SLACK_*`, `OPENCLAW_WHATSAPP_*`, `OPENCLAW_GOOGLECHAT_*`, `OPENCLAW_MATTERMOST_*`, `OPENCLAW_SIGNAL_*`, `OPENCLAW_IRC_*`
+- Gateway and UI: `OPENCLAW_GATEWAY_*` (the sign-in of [OIDC Sign-in](#oidc-sign-in) among them), `OPENCLAW_CONTROL_UI_*`, `OPENCLAW_ALLOWED_ORIGINS_JSON`, `OPENCLAW_TAILSCALE_*`, `OPENCLAW_TRUSTED_PROXIES_JSON`
+- Plugins and MCP/ACPX: `OPENCLAW_PLUGIN_*`, `OPENCLAW_ACPX_*`, `OPENCLAW_GITHUB_TOKEN`, `OPENCLAW_GITEA_*`, `PLUGINS`
+
+For token/secret-based channels, there is intentionally no separate `*_ENABLED` toggle: the token/secret is the feature enabler.
+
+Special case:
+
+- `OPENCLAW_ALLOWED_ORIGINS_JSON` sets `gateway.controlUi.allowedOrigins`.
+- There is no built-in default for `allowedOrigins`; if not set, the field is not written.
+
+Model handling:
+
+- Agent model mappings can be set via `OPENCLAW_AGENT_MODELS_JSON`.
+- Provider model catalogs are managed per provider (`models.providers.*.models`), including LiteLLM discovery via `LITELLM_URL` with `LITELLM_API_KEY`, `LITELLM_MASTER_KEY` or, behind a proxy, no key.
+
+For a full technical variable reference, use the gateway service environment block in `docker-compose.yml` and the template defaults in `files/openclaw.json.j2`.
+
+### Docker in Docker
+
+The `openclaw-dind` service provides the sandbox's own Docker daemon. To disable it, remove that service and the sandbox's `DOCKER_HOST` variable, and remove the sandbox's dependency on the service.
+
+Enable it when the agent needs to build, run and test containerized applications. Writing, research and scripts that use no container runtime can operate without it.
+
+Security warning: The AI has full control of the DinD daemon. It can destroy all inner images and containers or exhaust disk space on the `openclaw-docker` volume. The daemon runs without root and uses its own Docker data volume. Its service remains privileged. Enable it only for workloads that may control and consume those resources.
+
+#### DinD in Docker Swarm
+
+Docker Swarm does not support `privileged: true` in stack deploy files. Docker-in-Docker is therefore not supported in this Swarm setup.
+
+#### Production checklist
+
+- [ ] All secrets via `docker secret`, not environment variables
+- [ ] Encrypted overlay network (`--opt encrypted`)
+- [ ] Port 18789 behind TLS reverse proxy (nginx, Traefik, Kong)
+- [ ] Firewall restricts access to gateway port
+- [ ] Consider `read_only: true` + `tmpfs` mounts if OpenClaw supports it
+
+### Security
+
+The default configuration separates the gateway's service credentials from the agent's command sessions. Commands and file tools run in the SSH sandbox. The gateway's environment and configuration volume are not mounted into it. Model, channel and MCP credentials belong in the gateway or their dedicated services; the sandbox receives its SSH public key.
+
+The template denies the `secrets` tool, disables elevated execution and limits file tools to the workspace. Its credential fields use `${VARIABLE}` placeholders, which OpenClaw resolves from the gateway environment. The MCP gateway filters credentials from replies returned to the sandbox, including log text; its own [test register](https://github.com/mwaeckerlin/openclaw-mcp-gateway/blob/master/TESTS.md) describes that boundary.
+
+A model can still ask for a credential in chat. The packaged skill tells the agent to refuse one. Anything a user writes in the conversation reaches the model and transcript. Revoke a credential that reaches the conversation.
+
+#### Containers
+
+The sandbox provides the agent's tools and workspace. Its SSH daemon starts the agent's sessions as `somebody`. File-tool restrictions apply to those tools; shell commands can still read the sandbox's system files, including `/etc/passwd` and `/proc`. Keep host secrets and production data out of its environment and mounted volumes.
+
+The gateway, sandbox and integration services use `no-new-privileges`. The sandbox has `pids_limit: 256`. The optional Docker daemon is a privileged service whose daemon runs without root. The agent controls its inner containers, images and persistent `openclaw-docker` data; the service receives no host Docker socket. Restarting it preserves that named volume.
+
+#### Networks
+
+The stack connects service pairs through dedicated bridge networks. Most networks use Compose's ordinary bridge configuration; `gateway-alert-relay` is explicitly internal. Gateway and sandbox share `gateway-sandbox` for SSH. That connection does not block requests in the opposite direction, so gateway authentication and tool policy remain separate controls.
+
+Only the gateway's UI/API port is published. Its default host address is `127.0.0.1`; `OPENCLAW_GATEWAY_BIND_ADDRESS` changes it. For access from another machine, put a TLS reverse proxy in front and restrict direct access to the gateway. A deployment operated only through a chat platform, such as Telegram, can remove the published UI port.
+
+Network separation does not encrypt traffic. Use encrypted overlay networks for a suitable Swarm deployment, such as `networks.<network>.driver_opts.encrypted: "true"`, or an appropriate service mesh. Docker Swarm does not support this stack's privileged Docker-in-Docker service; see [Docker in Docker](#docker-in-docker).
+
+#### Credentials
+
+Use Docker secrets for production credentials. Docker makes a mounted secret available under `/run/secrets/<name>`; the gateway converts its name to an uppercase environment variable and replaces dashes with underscores. A vault can supply the deployment's secrets where its platform uses one.
+
+Keep `${VARIABLE}` placeholders in whole-section JSON overrides. A literal credential in an override is stored as supplied. `OPENCLAW_TOOLS_JSON`, `OPENCLAW_AGENTS_JSON` and a sandbox mode other than `all` can change the default execution and credential restrictions. `OPENCLAW_TOOLS_ELEVATED_ENABLED=true` enables execution in the gateway; removing `secrets` from `OPENCLAW_TOOLS_DENY_JSON` exposes that tool. Review each override before enabling it.
+
+MCP services hold the tokens their APIs require. The sandbox can use the operations those tokens permit, so scope each token to the work it needs. This applies to the OpenClaw command gateway and the GitHub, Gitea and GitLab services. The OpenCode gateway similarly holds the model and memory credentials used by OpenCode in the sandbox.
+
+#### SSH host keys
+
+The template sets `strictHostKeyChecking: false`. The SSH connection therefore relies on the deployment's network and DNS rather than a pinned host key. Consider host-key pinning when hardening that connection.
+
+#### Tool policy
+
+`tools.fs.workspaceOnly: true` limits file tools to the workspace. Shell execution remains subject to the container's permissions. Loop detection is enabled to limit repeated tool and agent calls and their model costs.
+
+#### Control UI
+
+`OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK` defaults to `true`. For a public reverse proxy, set it to `false` and configure `OPENCLAW_ALLOWED_ORIGINS_JSON`. OpenClaw reports the enabled fallback as a dangerous configuration flag.
+
+When a browser requires device approval, list its request on the deployment host and approve that request ID:
+
+```sh
+docker compose exec openclaw-gateway openclaw devices list
+docker compose exec openclaw-gateway openclaw devices approve <requestId>
+```
+
+With `LITELLM_SUBSCRIPTION_LOGIN_URL`, custom plugin pages default to enabled. They run with the signed-in operator's rights, including pages from plugins installed through `PLUGINS`. Review those plugins before enabling them. `OPENCLAW_CONTROL_UI_CUSTOM_PLUGINS=false` retains the chat notice and disables the native page.
+
+#### Trusted proxies
+
+`OPENCLAW_TRUSTED_PROXIES_JSON` defaults to `[]`. Configure the actual reverse proxy address. Trusting a whole container network can admit forged user headers from another service and can also reject direct clients that send none of the expected forwarding headers.
+
+In `trusted-proxy` mode, use a fixed proxy address on a network shared only with the gateway and remove the gateway's published host port. The user header identifies the signed-in username. Keep Authentik's user-controlled username changes disabled when `OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON` grants access by that name. An email address can change and does not provide that stable username policy.
+
+An unset allowed-users list admits every authenticated user. `OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE=true` approves a signed-in user's browser automatically. Review its scopes and any per-user administrator scope before enabling it. [OIDC sign-in](#oidc-sign-in) lists the settings and the MCP gateway limitation.
+
+#### Service permissions
+
+The gateway-side ACPX GitHub and Gitea integrations use `permissionMode: approve-all`. Their token scopes determine the operations available to the agent.
+
+Chat channels default to pairing unknown direct-message senders; Telegram groups also require a mention by default. An open policy such as `OPENCLAW_TELEGRAM_DM_POLICY=open` lets additional senders operate the agent.
+
+The alert route requires `OPENCLAW_ALERT_TOKEN` and does not slow down wrong-token attempts. It is reachable through the relay on `gateway-grafana` and through any published gateway address. Use a long random token. [Alerts](#alerts) describes its payload and authentication.
+
+The inner Docker daemon listens without TLS or authentication on port 2375, selected by `DOCKER_TCP_PORT`, in `sandbox-dind`. The sandbox controls that daemon by design. Keep that network and the daemon's port private to the intended services.
+
+## Development
+
+### Tests
+
+```bash
+npm install
+npm run build
+npm test
+```
+
+`npm test` runs the groups listed in [TESTS.md](TESTS.md). The tests cover:
+
+- Feature and test registers, template defaults, credential escaping, input validation and Compose wiring.
+- Gateway configuration validation and startup health; migration of earlier releases' state with conversations preserved.
+- Repeated sandbox startup on a populated workspace volume, configured MCP endpoints in SSH sessions, and access to a real Gitea through its credential-holding MCP service.
+- Development delegation to OpenCode in the sandbox and on the central server, keeping service keys outside the sandbox; access to both Hindsight banks with a mounted secret.
+- The native Subscription login page in Chromium and Firefox, one sign-in notice after a failed subscription model call, authenticated alert delivery without a model call, and refusal of an unauthenticated alert. These tests use LiteLLM, Alertmanager and Grafana.
+- Alert-network access through the relay alone, with probes for the gateway's ports and routes.
+- OIDC sign-in through the reverse proxy, Authentik and oauth2-proxy in Chromium and Firefox; refusal of excluded users and forged user headers through the proxy and from another address.
+- Gateway and sandbox together with synthetic credentials, checking tool restrictions and the absence of those credentials from the sandbox.
+
+These are test requirements; the current run's journal supplies its results.
+
+### Images and publication
+
+The gateway image `mwaeckerlin/openclaw:gateway` builds on the official [`openclaw/openclaw`](https://hub.docker.com/r/openclaw/openclaw) image, which supplies the upstream OpenClaw release. The sandbox image `mwaeckerlin/openclaw:sandbox` builds on [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base), the relay of the alert route `mwaeckerlin/openclaw:alert-relay` on [mwaeckerlin/nginx](https://github.com/mwaeckerlin/nginx).
+
+GitHub Actions ([.github/workflows/docker.yml](.github/workflows/docker.yml)) builds the three images for amd64 and arm64 on every push to `master`, and in its hourly check when a parent image or a download changed or the image is a week old, runs `npm test`, and publishes them on Docker Hub with the reusable workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch). Besides `gateway`, `sandbox` and `alert-relay`, each image carries the tags `<tag>-YYYYMMDD`, `<tag>-<version>` and `<tag>-<version>-YYYYMMDD`, the version taken from `package.json`. `npm run deploy` pushes the locally built images.
+
+## Internals
+
+![Services and connections](doc/architecture.svg)
 
 <details>
 <summary>PlantUML source</summary>
@@ -158,303 +694,3 @@ gh ----> [GitHub]
 ```
 
 </details>
-
-## Local Development Setup
-
-For local testing with `docker compose` and `.env` file.
-
-### 1. Generate SSH Keypair and .env
-
-Simplest use is with an [OpenAI token](https://platform.openai.com/api-keys) that you store in `OPENAI_API_KEY`. All other secrets can just be randomly generated:
-
-```bash
-(umask 077
-  ssh-keygen -t ed25519 -f openclaw-key -N "" -C "openclaw-sandbox"
-  cat > .env <<EOF
-OPENCLAW_GATEWAY_TOKEN=$(pwgen 40 1)
-OPENCLAW_SANDBOX_SSH_PUBLIC_KEY=$(cat openclaw-key.pub)
-OPENCLAW_SANDBOX_SSH_PRIVATE_KEY=$(sed -z 's/\n/\\n/g' openclaw-key)
-OPENAI_API_KEY=sk-...[PLACE-TOKEN-HERE]
-EOF
-  rm openclaw-key openclaw-key.pub)
-```
-
-The `umask 077` keeps `.env` readable only by you — it contains all secrets.
-
-### 2. Generate MCP Gateway Device Pairing
-
-If you use the MCP gateway (enabled by default), generate a device keypair for secure gateway-to-MCP communication:
-
-```bash
-node generate-device-pairing.mjs
-```
-
-This appends `OPENCLAW_DEVICE_IDENTITY` and `OPENCLAW_DEVICE_PAIRING` to `.env`. The MCP gateway uses the private key to authenticate, and the OpenClaw gateway pre-registers the public key so the device is trusted on first connect. The gateway imports a new pairing with `openclaw doctor --fix --non-interactive` at its start, once; a pairing it already holds is not imported again.
-
-Use `--stdout` to print the values instead of writing to `.env`.
-
-### 3. Start
-
-In the foreground, with the logs in real time:
-
-```bash
-npm start
-```
-
-In the background, as a daemon:
-
-```bash
-npm run start:daemon
-```
-
-Control UI: `http://localhost:18789/`
-
-This setup is for local or trusted-network use only. The gateway token is transmitted unencrypted. The port is bound to `127.0.0.1` by default; do not expose it to the internet without a TLS reverse proxy.
-
-### 4. Test
-
-```bash
-npm install
-npm run build
-npm test
-```
-
-`npm test` checks the feature and test registers, runs the unit tests of the configuration renderer (secret escaping, template defaults, input validation), checks the wiring of `docker-compose.yml`, and tests the built gateway image: for each group of environment variables, OpenClaw itself validates the rendered configuration, and the gateway has to start and answer `/healthz`. The gateway also has to start on the state the former OpenClaw releases of this image wrote, with the agent's conversation kept, and the sandbox has to start again and again on its filled workspace volume. Finally it starts gateway and sandbox together with test credentials and checks that the agent gets no tool to request or reach a credential and that the sandbox holds none. All tests are listed in [TESTS.md](TESTS.md).
-
-### 5. Images and Publishing
-
-The gateway image `mwaeckerlin/openclaw:gateway` builds on the official [`openclaw/openclaw`](https://hub.docker.com/r/openclaw/openclaw) image, so every build takes the current OpenClaw release. The sandbox image `mwaeckerlin/openclaw:sandbox` builds on [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base).
-
-GitHub Actions ([.github/workflows/docker.yml](.github/workflows/docker.yml)) builds both images on every push and every Monday for amd64 and arm64, runs `npm test`, and publishes them on Docker Hub with the reusable workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch). Besides `gateway` and `sandbox`, each image carries the tags `<tag>-YYYYMMDD`, `<tag>-<version>` and `<tag>-<version>-YYYYMMDD`, the version taken from `package.json`. `npm run deploy` pushes the locally built images.
-
-## Upgrades
-
-A new image can carry a new OpenClaw release, and OpenClaw refuses to start on state an older release wrote. The gateway therefore migrates the state on the `openclaw-config` volume with `openclaw doctor --fix --non-interactive` before it starts, once per OpenClaw release; `.migrated-release` on the volume names the release it was migrated to, and the database before the migration stays beside it as `state/openclaw.sqlite.pre-startup-migration-*.bak`. A first start on a new installation has nothing to migrate.
-
-## Full Configuration Guide
-
-The gateway renders `openclaw.json` from its environment on every start, so every setting below is an environment variable with a default, and no configuration file is mounted or edited. A value that is not valid for its variable, such as an SSH host that starts with `-`, stops the gateway at its start with a message naming the variable.
-
-### Automatic Secret Mapping
-
-The gateway entrypoint iterates over all files in `/run/secrets/` and exports each as an environment variable. The filename is uppercased and dashes are replaced by underscores, e.g.:
-
-| Environment Variable | Secret Name | Alternative Secret Name |
-|---|---|---|
-| `OPENAI_API_KEY` | `openai_api_key` | `openai-api-key` |
-| `OPENCLAW_SANDBOX_SSH_PRIVATE_KEY` | `openclaw_sandbox_ssh_private_key` | `openclaw-sandbox-ssh-private-key` |
-| … | … | … |
-
-The sandbox reads its public key from `OPENCLAW_SANDBOX_SSH_PUBLIC_KEY`, and where that is not set, from `/run/secrets/openclaw_sandbox_ssh_public_key`; the sandbox maps no other secret.
-
-This means *any* Docker Secret is automatically available as an environment variable — no explicit mapping required. Secrets take precedence over environment variables.
-
-No secret value is written into `openclaw.json`: the rendered configuration keeps a placeholder such as `"botToken": "${OPENCLAW_TELEGRAM_BOT_TOKEN}"`, and OpenClaw fills it from the gateway's environment when it loads the configuration. The file on the `openclaw-config` volume, and its raw text that the gateway returns in diagnostics, therefore carries no credential.
-
-### Core Configuration
-
-| Variable | Required | Description |
-|---|---|---|
-| `OPENCLAW_GATEWAY_TOKEN` | yes | Shared secret for Control UI |
-| `OPENCLAW_SANDBOX_SSH_PUBLIC_KEY` | yes | SSH public key (ed25519) for sandbox access |
-| `OPENCLAW_SANDBOX_SSH_PRIVATE_KEY` | yes | SSH private key, `\n`-encoded (gateway → sandbox) |
-
-### Feature Configuration
-
-| Variable | Required | Description |
-|---|---|---|
-| `OPENAI_API_KEY` | no | OpenAI API key; enables OpenAI provider, Whisper audio transcription, and is used as default model provider if `LITELLM_MASTER_KEY` is not set |
-| `OPENCLAW_WHISPER_API_KEY` | no | Whisper API key override; if unset and `OPENAI_API_KEY` is set, the rendered configuration uses `OPENAI_API_KEY` for Whisper |
-| `OVERWRITE_CONFIG` | no | Unset/true renders `openclaw.json` from the environment on every start; `false` keeps the file on the volume as it is, so a changed variable takes no effect any more. Every setting is an environment variable of this section or a `OPENCLAW_<SECTION>_JSON` override, so a change is made in the environment, never in the file |
-| `OPENCLAW_GATEWAY_BIND` | no | Interface the gateway listens on inside its container: `lan` (default, all interfaces, needed for the published port and for the other containers of the stack), `loopback`, `tailnet`, `auto` or `custom`; also applies when `OPENCLAW_GATEWAY_JSON` sets no `bind`. The health check asks `127.0.0.1`, so with `tailnet` the container reports unhealthy |
-| `OPENCLAW_SANDBOX_SSH_HOST` | no | Host name or IPv4 address of the sandbox the gateway connects to by SSH (default: `openclaw-sandbox`) |
-| `OPENCLAW_SANDBOX_SSH_USER` | no | SSH user in the sandbox (default: `somebody`, the user of `mwaeckerlin/openclaw:sandbox`; its home holds the workspaces) |
-| `OPENCLAW_SANDBOX_SSH_PORT` | no | SSH port of the sandbox, 1 to 65535 (default: `22`) |
-| `OPENCLAW_CONFIG_DIR` | no | Host path for config (default: Docker volume) |
-| `OPENCLAW_STATE_DIR` | no | OpenClaw state directory path inside the gateway container (defaults to `~/.openclaw`) |
-| `OPENCLAW_GATEWAY_PORT` | no | Published host port of the gateway (default: 18789) |
-| `OPENCLAW_GATEWAY_BIND_ADDRESS` | no | Host address the gateway port is published on; default `127.0.0.1` (loopback only). Trade-off: the Control UI uses plain HTTP token auth, so the port is not exposed beyond the local machine by default — set `0.0.0.0` explicitly for LAN access, and put a TLS reverse proxy in front for anything non-local |
-| `GITHUB_TOKEN` | no | GitHub token for the separate `mcp-github` service (sandbox-side MCP); independent from `OPENCLAW_GITHUB_TOKEN`, which enables the gateway-side ACPX GitHub MCP server |
-| `OPENCLAW_LOGGING_LEVEL` | no | Gateway log level (default: `info`). Trade-off: `debug` logs request details and may leak sensitive data into logs — use it only temporarily for diagnosis |
-| `OPENCLAW_ELEVENLABS_API_KEY` | — | ElevenLabs API key; enables TTS via ElevenLabs (else Microsoft TTS) |
-| `OPENCLAW_NOTION_API_KEY` | — | Notion API key; enables Notion skill |
-| `OPENCLAW_GITHUB_TOKEN` | — | GitHub personal access token; enables GitHub MCP server via ACPX (token stays gateway-side, sandbox only sees MCP tools) |
-| `MCP_GITHUB_URL` | no (compose default) | MCP GitHub endpoint used from the sandbox. Default in this setup: `http://mcp-github:4000`. This value is written to `/etc/environment` by the sandbox entrypoint so the non-root SSH user can read it. |
-| `OPENCLAW_GITEA_HOST` | — | Gitea host URL for ACPX MCP server setup |
-| `OPENCLAW_GITEA_TOKEN` | — | Gitea personal access token; enables Gitea MCP server via ACPX |
-| `OPENCLAW_GITEA_INSECURE` | — | Optional Gitea MCP setting (`GITEA_INSECURE`) |
-| `OPENCLAW_TRELLO_API_KEY` | — | Trello API key; enables Trello skill |
-| `OPENCLAW_TELEGRAM_BOT_TOKEN` | — | Telegram bot token; enables Telegram channel |
-| `OPENCLAW_DISCORD_BOT_TOKEN` | — | Discord bot token; enables Discord channel |
-| `OPENCLAW_SLACK_BOT_TOKEN` | — | Slack bot token; enables Slack channel |
-| `OPENCLAW_SLACK_APP_TOKEN` | — | Slack app token for socket mode (`channels.slack.appToken`) |
-| `OPENCLAW_BRAVE_API_KEY` | — | Brave Search API key; enables Brave plugin (else DuckDuckGo, which OpenClaw installs from npm on the first start) |
-| `OPENCLAW_GOOGLECHAT_SERVICE_ACCOUNT_JSON` | — | Google Chat service account JSON; enables Google Chat channel |
-| `OPENCLAW_GOOGLECHAT_SERVICE_ACCOUNT_FILE` | — | Path to Google Chat service account file |
-| `OPENCLAW_MATTERMOST_BOT_TOKEN` | — | Mattermost bot token; enables Mattermost channel |
-| `OPENCLAW_MATTERMOST_BASE_URL` | — | Mattermost base URL |
-| `OPENCLAW_MATRIX_HOMESERVER` | — | Matrix homeserver URL |
-| `OPENCLAW_MATRIX_ACCESS_TOKEN` | — | Matrix access token; enables Matrix channel |
-| `OPENCLAW_MSTEAMS_APP_ID` | — | Microsoft Teams app ID |
-| `OPENCLAW_MSTEAMS_APP_PASSWORD` | — | Microsoft Teams app password |
-| `OPENCLAW_MSTEAMS_TENANT_ID` | — | Microsoft Teams tenant ID |
-| `OPENCLAW_IRC_NICKSERV_PASSWORD` | — | IRC NickServ password |
-
-### LiteLLM Configuration
-
-When `LITELLM_BASE_URL`, `LITELLM_API_KEY` or `LITELLM_MASTER_KEY` is set, LiteLLM is enabled as model provider and the default model switches to `litellm/openrouter/~moonshotai/kimi-latest`. Without LiteLLM, OpenClaw uses `openrouter/~moonshotai/kimi-latest` when `OPENROUTER_API_KEY` is set, otherwise `openai/gpt-4.6`.
-
-Without a key in the gateway: set only `LITELLM_BASE_URL` to a proxy in front of LiteLLM that puts the credential (a scoped virtual key) into the `Authorization` header. OpenClaw sends no provider request without some key, so the gateway sends the fixed public value `Bearer proxy-supplied`, which the proxy replaces; model discovery sends no header. The gateway container then needs no `litellm_master_key` secret.
-
-| Variable | Default | Description |
-|---|---|---|
-| `LITELLM_MASTER_KEY` | — | Bearer token for LiteLLM API authentication; leave unset when a proxy adds the credential |
-| `LITELLM_API_KEY` | — | Scoped LiteLLM virtual key, e.g. as Docker secret `litellm_api_key`; takes precedence over `LITELLM_MASTER_KEY` |
-| `LITELLM_URL` | `LITELLM_BASE_URL` | Base URL of LiteLLM for model discovery |
-| `LITELLM_BASE_URL` | `http://litellm:4000` | Base URL for connecting to LiteLLM; enables the provider on its own |
-
-### Hindsight Memory
-
-[Hindsight](https://github.com/vectorize-io/hindsight) serves one MCP endpoint per memory bank, `http://<service>:8888/mcp/<bank_id>/`. The agent gets two of them as MCP servers, `hindsight-shared` and `hindsight-openclaw`:
-
-| Variable | Default | Description |
-|---|---|---|
-| `OPENCLAW_HINDSIGHT_SHARED_URL` | — | MCP URL of the bank all agents share |
-| `OPENCLAW_HINDSIGHT_OWN_URL` | — | MCP URL of the bank of this agent |
-| `OPENCLAW_HINDSIGHT_TRANSPORT` | `streamable-http` | MCP transport of both servers (`streamable-http` or `sse`) |
-| `OPENCLAW_HINDSIGHT_API_KEY` | — | Key the gateway sends to both banks as `Authorization: Bearer`, e.g. as Docker secret `openclaw_hindsight_api_key` |
-
-`OPENCLAW_MCP_JSON`, when set, replaces the whole `mcp` section, the Hindsight servers included.
-
-### Development with OpenCode
-
-The agent hands every software development task to [OpenCode](https://opencode.ai), the coding agent, which the skill `opencode-delegation` tells it to use. OpenCode runs in two places:
-
-- **In the sandbox**, on the agent's own checkout, with the agent's tools and Docker. OpenCode comes with [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base) and reaches the models of LiteLLM and the Hindsight memory banks through the service `openclaw-opencode-gateway`, an instance of `mwaeckerlin/opencode:gateway`. The gateway holds the keys and adds them on the way, so the sandbox holds none. The agent runs `opencode run "<task>"` in the checkout; this is the default whenever `OPENCODE_GATEWAY_URL` is set.
-- **On the central OpenCode server** of the cluster, [mwaeckerlin/opencode](https://github.com/mwaeckerlin/opencode), in the server's own workspace, which the user follows in its web interface. The command `opencode-delegate "<task>"` sends the task to OpenCode's HTTP API, waits until OpenCode is done, and prints the answer into the conversation, with the session id for a follow-up (`--session <id>`). The agent takes this way when the user wants to follow or take over the work in the browser, or when no gateway is set. `opencode run --attach` reaches the server as well, but in OpenCode 1.18 it prints no answer without a terminal.
-
-| Variable | Default | Description |
-|---|---|---|
-| `OPENCODE_GATEWAY_URL` | `http://openclaw-opencode-gateway:8080` in the compose file | Gateway of the OpenCode in the sandbox; set on the sandbox service, whose entrypoint exports it to `/etc/environment`; empty: no OpenCode in the sandbox |
-| `OPENCODE_MODELS` | — | Comma separated model names of LiteLLM for the OpenCode in the sandbox, the first is the default; set on the sandbox service |
-| `OPENCODE_SMALL_MODEL` | *(empty)* | Model name of LiteLLM for small tasks of the OpenCode in the sandbox, such as session titles; set on the sandbox service; empty: OpenCode chooses |
-| `HINDSIGHT_SHARED_BANK` | — | Memory bank shared by all agents, MCP server `hindsight-shared` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
-| `HINDSIGHT_OWN_BANK` | — | Memory bank of this agent, MCP server `hindsight-own` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
-| `OPENCLAW_OPENCODE_URL` | — | URL of the central OpenCode server (`opencode serve`, default port 4096), e.g. `http://opencode:4096`; set on the sandbox service; empty: no delegation |
-| `OPENCLAW_OPENCODE_TIMEOUT` | `7200` | Seconds a delegated task may take before `opencode-delegate` stops waiting; set on the sandbox service |
-
-The service `openclaw-opencode-gateway` takes `LITELLM_URL` and `HINDSIGHT_URL` (defaults `http://litellm:4000` and `http://hindsight:8888`) and the key files `LITELLM_API_KEY_FILE` and `HINDSIGHT_API_KEY_FILE`, Docker secrets of its own; it shares the network `sandbox-opencode-gateway` with the sandbox and nothing else.
-
-The sandbox reaches the central server directly, so it shares a network with it, and nothing else of the stack needs to. OpenCode's optional password (`OPENCODE_SERVER_PASSWORD` on the server) never belongs into the sandbox, because the agent could read it there. Where the network between sandbox and OpenCode is not closed, put a proxy in front of OpenCode that adds the password as HTTP basic auth (user `opencode`), and point `OPENCLAW_OPENCODE_URL` at the proxy.
-
-When configured, model lists are discovered dynamically from providers:
-
-- LiteLLM: `LITELLM_URL/v1/models` → `models.providers.litellm.models`
-- OpenAI: `${OPENCLAW_OPENAI_BASE_URL:-https://api.openai.com/v1}/models` → `models.providers.openai.models` (unless `OPENCLAW_OPENAI_MODELS_JSON` is explicitly set)
-
-### Agent & Model Configuration
-
-| Variable | Default | Description |
-|---|---|---|
-| `OPENCLAW_PRIMARY_MODEL` | _(auto)_ | Default LLM model; auto-selects `litellm/openrouter/~moonshotai/kimi-latest` with LiteLLM, `openrouter/~moonshotai/kimi-latest` with OpenRouter, else `openai/gpt-4.6` |
-| `OPENCLAW_IMAGE_MODEL` | _(primary)_ | Model that reads images, `provider/model` such as `litellm/vision` |
-| `OPENCLAW_COMPACTION_MODEL` | _(primary)_ | Model that summarises a long conversation, `provider/model` such as `litellm/summary` |
-| `OPENCLAW_SUBAGENT_MODEL` | _(primary)_ | Model of the sub-agents the agent starts, `provider/model` such as `litellm/coding` |
-| `OPENCLAW_HEARTBEAT_INTERVAL` | `0s` | Duration for agent heartbeat (e.g. `30m`, `2h`, `0s` = disabled) |
-| `OPENCLAW_TIMEOUT_SECONDS` | `300` | Agent execution timeout in seconds |
-| `OPENCLAW_MAX_CONCURRENT` | `5` | Maximum concurrent agents |
-| `OPENCLAW_CRON_ENABLED` | `true` | Enable cron scheduler support |
-| `OPENCLAW_BASE_PATH` | _(empty)_ | Base path for Control UI (e.g. `/openclaw` behind reverse proxy) |
-| `OPENCLAW_AGENT_SCOPE` | `agent` | Sandbox scope for agent sessions; allowed: `session`, `agent`, `shared` |
-| `OPENCLAW_DM_SCOPE` | `main` | DM scope for session routing; allowed: `main`, `per-peer`, `per-channel-peer`, `per-account-channel-peer` |
-| `OPENCLAW_SESSION_VISIBILITY` | `agent` | Session visibility for tools; allowed: `agent`, `global` |
-| `OPENCLAW_SESSION_TOOLS_VISIBILITY` | `all` | Which tools are visible in sandbox sessions; allowed: `all`, `none` |
-
-### Plugin Configuration & Installation
-
-| Variable | Default | Description |
-|---|---|---|
-| `OPENCLAW_PLUGINS_JSON` | — | Full `plugins` section as JSON |
-| `OPENCLAW_PLUGIN_ENTRIES_JSON` | — | Additional `plugins.entries` object merged into the generated config |
-| `PLUGINS` | — | Manual install spec passed to `openclaw plugins install` |
-
-Example:
-
-```bash
-OPENCLAW_PLUGIN_ENTRIES_JSON='{"matrix":{"enabled":true,"config":{"homeserver":"https://matrix.example","accessToken":"${OPENCLAW_MATRIX_ACCESS_TOKEN}"}}}'
-PLUGINS='@openclaw/matrix'
-```
-
-### Schema Root Sections
-
-Each root section in `files/openclaw.json.j2` is configurable via a section JSON variable:
-
-`OPENCLAW_<SECTION>_JSON`
-
-Example:
-
-```bash
-OPENCLAW_GATEWAY_JSON='{"mode":"local","bind":"lan","port":18789,"auth":{"mode":"token","token":"${OPENCLAW_GATEWAY_TOKEN}"}}'
-```
-
-Supported section variables (from official OpenClaw schema roots):
-
-`OPENCLAW_META_JSON`, `OPENCLAW_ENV_JSON`, `OPENCLAW_WIZARD_JSON`, `OPENCLAW_DIAGNOSTICS_JSON`, `OPENCLAW_LOGGING_JSON`, `OPENCLAW_UPDATE_JSON`, `OPENCLAW_TELEMETRY_JSON`, `OPENCLAW_BROWSER_JSON`, `OPENCLAW_UI_JSON`, `OPENCLAW_SECRETS_JSON`, `OPENCLAW_AUTH_JSON`, `OPENCLAW_ACCESS_GROUPS_JSON`, `OPENCLAW_ACP_JSON`, `OPENCLAW_MODELS_JSON`, `OPENCLAW_NODE_HOST_JSON`, `OPENCLAW_AGENTS_JSON`, `OPENCLAW_WORKTREE_ROOT_JSON`, `OPENCLAW_WORKTREE_ACCELERATION_JSON`, `OPENCLAW_TOOLS_JSON`, `OPENCLAW_SECURITY_JSON`, `OPENCLAW_BINDINGS_JSON`, `OPENCLAW_BROADCAST_JSON`, `OPENCLAW_ATTACHMENTS_JSON`, `OPENCLAW_MESSAGES_JSON`, `OPENCLAW_TTS_JSON`, `OPENCLAW_COMMANDS_JSON`, `OPENCLAW_APPROVALS_JSON`, `OPENCLAW_SESSION_JSON`, `OPENCLAW_CRON_JSON`, `OPENCLAW_TRANSCRIPTS_JSON`, `OPENCLAW_HOOKS_JSON`, `OPENCLAW_CHANNELS_JSON`, `OPENCLAW_DISCOVERY_JSON`, `OPENCLAW_TALK_JSON`, `OPENCLAW_GATEWAY_JSON`, `OPENCLAW_CLOUD_WORKERS_JSON`, `OPENCLAW_DESKTOP_JSON`, `OPENCLAW_MEMORY_JSON`, `OPENCLAW_MCP_JSON`, `OPENCLAW_SKILLS_JSON`, `OPENCLAW_PLUGINS_JSON`, `OPENCLAW_SURFACES_JSON`, `OPENCLAW_PROXY_JSON`.
-
-The value is JSON, also for a root that is a single value: `OPENCLAW_WORKTREE_ROOT_JSON='"/home/node/worktrees"'`.
-
-If `OPENCLAW_<SECTION>_JSON` is set, it replaces that full section from the template. If not set, the template defaults and feature toggles apply.
-
-Plugin configurations are supported in two modes:
-
-- complete plugin section replacement via `OPENCLAW_PLUGINS_JSON`
-- additive plugin entry mapping via `OPENCLAW_PLUGIN_ENTRIES_JSON`
-
-### Individual Overrides (Per-Parameter)
-
-In addition to section-level JSON overrides, common single settings can be overridden directly via environment variables.
-
-Most useful groups:
-
-- Models and providers: `OPENCLAW_MODELS_MODE`, `OPENCLAW_OPENAI_BASE_URL`, `OPENCLAW_OPENAI_MODELS_JSON`, `OPENCLAW_LITELLM_*`, `OPENCLAW_AGENT_MODELS_JSON`
-- Agent runtime: `OPENCLAW_AGENT_SANDBOX_MODE`, `OPENCLAW_AGENT_WORKSPACE_ACCESS`, `OPENCLAW_SUBAGENT_*`
-- Tools and media: `OPENCLAW_TOOLS_DENY_JSON` (default `["secrets"]`), `OPENCLAW_TOOLS_ELEVATED_ENABLED` (default `false`), `OPENCLAW_TOOLS_FS_WORKSPACE_ONLY`, `OPENCLAW_LOOP_DETECTION_*`, `OPENCLAW_MEDIA_AUDIO_*`, `OPENCLAW_TTS_*`
-- Messaging and hooks: `OPENCLAW_MESSAGES_QUEUE_*`, `OPENCLAW_COMMANDS_*`, `OPENCLAW_HOOKS_*`
-- Channels: `OPENCLAW_TELEGRAM_*`, `OPENCLAW_DISCORD_*`, `OPENCLAW_SLACK_*`, `OPENCLAW_WHATSAPP_*`, `OPENCLAW_GOOGLECHAT_*`, `OPENCLAW_MATTERMOST_*`, `OPENCLAW_SIGNAL_*`, `OPENCLAW_IRC_*`
-- Gateway and UI: `OPENCLAW_GATEWAY_*`, `OPENCLAW_CONTROL_UI_*`, `OPENCLAW_ALLOWED_ORIGINS_JSON`, `OPENCLAW_TAILSCALE_*`, `OPENCLAW_TRUSTED_PROXIES_JSON`
-- Plugins and MCP/ACPX: `OPENCLAW_PLUGIN_*`, `OPENCLAW_ACPX_*`, `OPENCLAW_GITHUB_TOKEN`, `OPENCLAW_GITEA_*`, `PLUGINS`
-
-For token/secret-based channels, there is intentionally no separate `*_ENABLED` toggle: the token/secret is the feature enabler.
-
-Special case:
-
-- `OPENCLAW_ALLOWED_ORIGINS_JSON` sets `gateway.controlUi.allowedOrigins`.
-- There is no built-in default for `allowedOrigins`; if not set, the field is not written.
-
-Model handling:
-
-- Agent model mappings can be set via `OPENCLAW_AGENT_MODELS_JSON`.
-- Provider model catalogs are managed per provider (`models.providers.*.models`), including LiteLLM discovery via `LITELLM_URL` with `LITELLM_API_KEY`, `LITELLM_MASTER_KEY` or, behind a proxy, no key.
-
-For a full technical variable reference, use the gateway service environment block in `docker-compose.yml` and the template defaults in `files/openclaw.json.j2`.
-
-
-## Docker-in-Docker (Optional)
-
-The `openclaw-dind` service provides an isolated Docker daemon for the sandbox. It is **optional** — simply remove the `openclaw-dind` service and the `DOCKER_HOST` environment variable from the sandbox to disable it.
-
-Developers and DevOps engineers need it when OpenClaw shall autonomously build, run, and test containerized applications. For general use (writing, research, scripting), DinD is not needed.
-
-Security warning: The AI has full control of the DinD daemon. It can destroy all inner images and containers or exhaust disk space on the `openclaw-docker` volume. The daemon is rootless, so a break out of an inner container ends as the daemon's unprivileged user, and it is isolated from the host Docker. Only enable this if you accept that risk.
-
-### DinD in Docker Swarm
-
-Docker Swarm does not support `privileged: true` in stack deploy files. Docker-in-Docker is therefore not supported in this Swarm setup.
-
-### Production Checklist
-
-- [ ] All secrets via `docker secret`, not environment variables
-- [ ] Encrypted overlay network (`--opt encrypted`)
-- [ ] Port 18789 behind TLS reverse proxy (nginx, Traefik, Kong)
-- [ ] Firewall restricts access to gateway port
-- [ ] Consider `read_only: true` + `tmpfs` mounts if OpenClaw supports it

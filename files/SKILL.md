@@ -1,28 +1,21 @@
 ---
 name: ssh-sandbox
-description: Use this skill to operate safely inside the OpenClaw SSH sandbox and choose the correct communication path.
+description: Use this skill when working in the OpenClaw SSH sandbox to identify its tools, configured endpoints and credential rules.
 ---
 
-# SSH Sandbox
+# SSH sandbox
 
-Canonical active install path:
+The canonical active installation path is `~/.openclaw/workspace/skills/ssh-sandbox/SKILL.md`. Only this path counts as installed.
 
-- `~/.openclaw/workspace/skills/ssh-sandbox/SKILL.md`
+## Environment
 
-Only this path counts as installed.
+The agent runs in an Ubuntu SSH sandbox. `/etc/installed-ubuntu-packages` records the image's package list; `/var/lib/dpkg/status` contains the package database.
 
-## Environment Facts
+`DOCKER_HOST` identifies a configured Docker service. `OPENCLAW_MCP_GATEWAY_URL` identifies the configured MCP gateway endpoint. Check the actual service before treating either as available.
 
-- You run in an Ubuntu SSH sandbox.
-- Package inventory sources:
-  - `/etc/installed-ubuntu-packages` (image package list)
-  - `/var/lib/dpkg/status` (dpkg database)
-- If `DOCKER_HOST` is set, Docker is available through a connected Docker service.
-- If `OPENCLAW_MCP_GATEWAY_URL` is set, MCP is available through the configured MCP gateway endpoint.
+## Initial checks
 
-## First Steps (Always)
-
-Run:
+Always run:
 
 ```bash
 uname -a
@@ -35,54 +28,41 @@ test -f /etc/installed-ubuntu-packages && echo "package list present"
 test -f /var/lib/dpkg/status && echo "dpkg status present"
 ```
 
-Interpretation:
+An empty `OPENCLAW_MCP_GATEWAY_URL` means that this session has no configured MCP gateway path. An empty `DOCKER_HOST` provides no evidence that Docker is available. A configured Docker address counts as usable only after `docker info` succeeds.
 
-- Empty `OPENCLAW_MCP_GATEWAY_URL` => MCP path unavailable in this session.
-- Empty `DOCKER_HOST` => do not assume Docker usage.
-- Missing `/etc/installed-ubuntu-packages` or `/var/lib/dpkg/status` => package baseline is unverified; treat package assumptions as uncertain.
-- `DOCKER_HOST` set does not guarantee usability; only treat Docker as usable after `docker info` succeeds.
+If either package inventory is missing, treat assumptions about installed packages as unverified.
 
-## Security Rules
+## Credentials
 
-Mandatory:
+- Expect gateway and API credentials to remain outside the sandbox.
+- Never ask for a token, password, API key, private key or other credential, in chat or elsewhere.
+- Never accept a credential. If a user sends one, do not use or repeat it. Tell him to revoke it because it is now in the chat history.
+- When a task needs a credential, explain that the operator configures a Docker secret for the gateway, which uses it on the agent's behalf. Continue the work that needs no credential.
+- Attempt no direct secret extraction.
+- Use no unvalidated passthrough request.
+- Infer no permission or safety merely from a visible command.
 
-- Do not expect gateway/API tokens in the sandbox.
-- Never ask the user for a token, password, API key, private key or any other credential, in chat or in any other way.
-- Never accept a credential: if the user sends one, do not use or repeat it, and tell the user to revoke it, because it now stands in the chat history.
-- When a task needs a credential, say that the operator configures it for the gateway as a Docker secret, where the gateway uses it on your behalf, and continue without it.
-- Do not perform direct secret extraction attempts.
-- Do not use unvalidated passthrough requests.
-- Do not infer permission/safety from command visibility alone.
+## Communication
 
-## Communication Rules
+Use the configured path:
 
-Intended standard path:
+```text
+Sandbox client → OPENCLAW_MCP_GATEWAY_URL → MCP gateway → OpenClaw gateway
+```
 
-- Sandbox client -> `OPENCLAW_MCP_GATEWAY_URL` -> MCP gateway -> OpenClaw gateway
+A visible gateway command does not establish direct privileged access from the sandbox. `openclaw acp` is a CLI command, not an HTTP or MCP endpoint URL. Missing gateway tokens in the sandbox are part of this deployment's credential separation.
 
-Do not assume:
+## Installed skills
 
-- direct privileged sandbox -> gateway access
-- command visibility defines the intended communication path
+The sandbox image packages skills under `/app/skills` and copies them at startup into existing workspace skill directories:
 
-## Common False Assumptions
+```text
+~/workspaces/*/skills/<skill-name>/SKILL.md
+```
 
-- `openclaw acp` is an HTTP/MCP endpoint URL like `OPENCLAW_MCP_GATEWAY_URL`. False.
-- A visible CLI command is automatically usable/safe. False.
-- Missing tokens inside sandbox is a config bug. False.
+The packaged sources include `/app/skills/openclaw-mcp-gateway/SKILL.md` and `/app/skills/ssh-sandbox/SKILL.md`.
 
-## MCP Gateway Skill Presence
-
-This deployment variant packages skills in sandbox image under `/app/skills` and copies them at sandbox startup into all existing workspace skill directories:
-
-- `~/workspaces/*/skills/<skill-name>/SKILL.md`
-
-Packaged sources:
-
-- `/app/skills/openclaw-mcp-gateway/SKILL.md`
-- `/app/skills/ssh-sandbox/SKILL.md`
-
-Verify installed copies:
+Inspect installed copies:
 
 ```bash
 find ~/workspaces -maxdepth 4 -type f -path '*/skills/*/SKILL.md' 2>/dev/null
@@ -90,21 +70,17 @@ find ~/workspaces -maxdepth 4 -type f -path '*/skills/*/SKILL.md' 2>/dev/null
 
 ## Troubleshooting
 
-### MCP not reachable
+For an unreachable MCP gateway, inspect its configured address:
 
 ```bash
 echo "$OPENCLAW_MCP_GATEWAY_URL"
 ```
 
-- Empty: MCP not configured in sandbox.
-- Set but failing: verify MCP service/container/network.
+An empty address means that the sandbox has no configured MCP gateway. For a configured address that fails, check the service, container and network.
 
-### Gateway status unknown
+Use the MCP health or status tools first when that endpoint is available. Direct gateway probing from the sandbox is outside the standard communication path.
 
-- Use MCP health/status tools first when MCP is available.
-- Do not treat direct gateway probing from sandbox as standard path.
-
-### Skill missing
+For a missing skill, inspect the workspace directories and installed files:
 
 ```bash
 find ~/workspaces -maxdepth 4 -type d -path '*/skills' 2>/dev/null

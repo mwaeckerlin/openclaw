@@ -7,6 +7,9 @@
 #   - the dind service is mwaeckerlin/dockindock, its TCP port matches the
 #     sandbox's DOCKER_HOST, and storage sits on the real data path
 #   - exactly the dind service is privileged, nothing else
+#   - `npm run deploy` pushes every image the compose file builds, and the
+#     workflow calls the shared build
+#   - every published port names its bind address, 127.0.0.1 by default
 #
 # Usage: tests/compose-contract.sh
 
@@ -101,6 +104,63 @@ print(sandbox["environment"].get("OPENCODE_GATEWAY_URL"), gateway.get("image"), 
     else
         _pass "no_foreign_owner_on_config_volume"
     fi
+
+    # the shared workflow publishes what `npm run deploy` pushes: every
+    # service that builds an image must be named there, and nothing else
+    BUILT=$(docker compose config --format json | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+print(" ".join(sorted(n for n, s in services.items() if "build" in s and s.get("image"))))')
+    DEPLOYED=$(python3 -c '
+import json
+words = json.load(open("package.json"))["scripts"].get("deploy", "").split()
+print(" ".join(sorted(words[words.index("push") + 1:])) if words[:3] == ["docker", "compose", "push"] else "")')
+    if [[ -n "${BUILT}" && "${BUILT}" == "${DEPLOYED}" ]]; then
+        _pass "deploy_pushes_every_built_image"
+    else
+        _fail "deploy_pushes_every_built_image" "built: '${BUILT}', deploy pushes: '${DEPLOYED}'"
+    fi
+
+    if grep -q 'uses: mwaeckerlin/scratch/.github/workflows/docker-image.yml@master' .github/workflows/docker.yml \
+        && grep -q 'secrets: inherit' .github/workflows/docker.yml; then
+        _pass "workflow_calls_shared_build"
+    else
+        _fail "workflow_calls_shared_build" ".github/workflows/docker.yml does not call the shared docker-image workflow"
+    fi
+fi
+
+# prints the entries of every `ports:` list of the YAML text on stdin
+_ports() {
+    awk '
+        /^[[:space:]]*ports:[[:space:]]*$/ { match($0, /^[[:space:]]*/); indent = RLENGTH; inside = 1; next }
+        inside && /^[[:space:]]*#/ { next }
+        inside && /^[[:space:]]*-/ { match($0, /^[[:space:]]*/); if (RLENGTH > indent) { sub(/^[[:space:]]*-[[:space:]]*/, ""); print; next } }
+        inside && /^[[:space:]]*$/ { next }
+        { inside = 0 }
+    '
+}
+
+# the entries that do not start with a bind address variable defaulting to
+# the loopback address
+_open_ports() {
+    grep -v -E '^"?\$\{[A-Z_]*BIND_ADDRESS:-127\.0\.0\.1\}:'
+}
+
+PORTS=$(_ports < docker-compose.yml)
+OPEN=$(_open_ports <<< "${PORTS}")
+if [[ -z "${PORTS}" ]]; then
+    _fail "gateway_port_on_loopback" "no published port found in docker-compose.yml"
+elif [[ -n "${OPEN}" ]]; then
+    _fail "gateway_port_on_loopback" "published without a bind address on 127.0.0.1: $(echo ${OPEN})"
+else
+    _pass "gateway_port_on_loopback"
+fi
+
+# the detection itself: an entry without a bind address must be found
+if [[ -n "$(printf 'services:\n  x:\n    ports:\n      - 8080:8080\n' | _ports | _open_ports)" ]]; then
+    _pass "selftest_open_port_detected"
+else
+    _fail "selftest_open_port_detected" "an entry without a bind address was not found"
 fi
 
 echo ""

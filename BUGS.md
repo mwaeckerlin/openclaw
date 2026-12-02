@@ -1,0 +1,5 @@
+# Bugs
+
+Fixed defects, their causes, corrections and regression tests. Features are listed in [FEATURES.md](FEATURES.md) and tests in [TESTS.md](TESTS.md).
+
+- **2026-12-01 · F1, F8, F12 · Rejected configuration values appeared in startup logs (1.1.13).** The renderer repeated a rejected `LITELLM_SUBSCRIPTION_LOGIN_URL` when it contained no `@`; credentials in its query or fragment could therefore appear in the diagnostic. The rendered-JSON parser also quoted part of invalid output, which could contain a credential from `OPENCLAW_SECRETS_JSON`, `OPENCLAW_GOOGLECHAT_SERVICE_ACCOUNT_JSON` or an address. The corrected URL diagnostic names the setting, a fixed reason and a safe example. Invalid rendered JSON names the invalid JSON setting or reports the parser position and settings containing a quote, backslash or control character. These diagnostics omit submitted values. The actual renderer CLI is covered by `tests/render-config.test.mjs`: `a refused LITELLM_SUBSCRIPTION_LOGIN_URL never shows the refused value, only the setting, the reason and the example` and `a configuration that is no JSON after rendering names the setting and never shows the refused value`.

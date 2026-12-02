@@ -1,0 +1,17 @@
+{
+  "id": "litellm-subscription",
+  "name": "LiteLLM subscription",
+  "description": "Sign-in links for LiteLLM subscription models in the Control UI and chat, and monitoring alerts from Grafana or Alertmanager",
+  "activation": {
+    "onStartup": true
+  },
+  "uiCapabilities": ["page"],
+  "controlUi": {
+    "entry": "dist/control-ui/index.js"
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

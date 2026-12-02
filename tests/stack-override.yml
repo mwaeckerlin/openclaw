@@ -1,0 +1,81 @@
+# Added to docker-compose.yml by tests/alert-network.sh and tests/stack-security.sh:
+# the images of this project derive from the ones the runner built from this
+# checkout under the private tags of the stack, under the compose project of the
+# checkout, every container, network and volume carries the owner of the
+# checkout, and the gateway publishes no host port.
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  openclaw.e2e-owner: ${E2E_OWNER:?run the stack through its runner in tests/}
+
+services:
+  openclaw-gateway:
+    labels: *labels
+    image: !reset null
+    build: !override
+      context: tests
+      dockerfile_inline: FROM ${OPENCLAW_E2E_GATEWAY_IMAGE:?run the stack through its runner in tests/}
+    ports: !reset []
+
+  openclaw-alert-relay:
+    labels: *labels
+    image: !reset null
+    build: !override
+      context: tests
+      dockerfile_inline: FROM ${OPENCLAW_E2E_ALERT_RELAY_IMAGE:?run the stack through its runner in tests/}
+
+  openclaw-sandbox:
+    labels: *labels
+    image: !reset null
+    build: !override
+      context: tests
+      dockerfile_inline: FROM ${OPENCLAW_E2E_SANDBOX_IMAGE:?run the stack through its runner in tests/}
+
+  openclaw-opencode-gateway:
+    labels: *labels
+
+  openclaw-dind:
+    labels: *labels
+
+  openclaw-mcp-gateway:
+    labels: *labels
+
+  mcp-github:
+    labels: *labels
+
+  # the container of tests/alert-network-probe.mjs, alone in gateway-grafana as
+  # Grafana and Alertmanager stand there; `compose run` starts it
+  alert-network-probe:
+    labels: *labels
+    profiles: [probe]
+    build:
+      context: tests
+      dockerfile_inline: FROM ${OPENCLAW_E2E_GATEWAY_IMAGE:?run the stack through its runner in tests/}
+    entrypoint: [node, --input-type=module, "-"]
+    networks:
+      - gateway-grafana
+
+networks:
+  gateway-sandbox:
+    labels: *labels
+  sandbox-dind:
+    labels: *labels
+  gateway-mcp-gateway:
+    labels: *labels
+  sandbox-mcp-gateway:
+    labels: *labels
+  sandbox-mcp-github:
+    labels: *labels
+  sandbox-opencode-gateway:
+    labels: *labels
+  gateway-grafana:
+    labels: *labels
+  gateway-alert-relay:
+    labels: *labels
+
+volumes:
+  openclaw-config:
+    labels: *labels
+  openclaw-workspace:
+    labels: *labels
+  openclaw-docker:
+    labels: *labels

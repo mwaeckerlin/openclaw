@@ -11,16 +11,22 @@
 #     Docker secret file
 #
 # Starts gateway and sandbox (with docker-in-docker and the GitHub MCP
-# service they depend on) under a compose project of its own with test
-# credentials, and removes everything again. Needs the built images
-# (`npm run build`). Usage: tests/stack-security.sh
+# service they depend on) of docker-compose.yml with tests/stack-override.yml
+# under the compose project of the checkout with test credentials, and removes
+# everything again. The images derive from the ones built from this checkout
+# under the private tags of the stack.
+# Usage: tests/stack-security.sh
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-PROJECT="openclaw-stack-test-$$"
+source tests/stack.sh
+stack_use openclaw-stack-test
 WORK="$(mktemp -d)"
 ENV_FILE="${WORK}/stack.env"
+COMPOSE=(docker compose --env-file "${ENV_FILE}" -f docker-compose.yml -f tests/stack-override.yml)
+# the images the services of the stack were built as
+STACK_DOWN_ARGS=(--rmi local)
 PASS=0
 FAIL=0
 declare -a FAILED_NAMES
@@ -28,13 +34,14 @@ declare -a FAILED_NAMES
 _pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 
-compose() { docker compose --env-file "${ENV_FILE}" -p "${PROJECT}" "$@"; }
+compose() { "${COMPOSE[@]}" "$@"; }
 
 cleanup() {
-    compose down -v --remove-orphans >/dev/null 2>&1
+    stack_cleanup
+    local status=$?
     rm -rf "${WORK}"
+    return "${status}"
 }
-trap cleanup EXIT
 
 # every value below is a credential of the gateway; none may reach the agent
 SECRET_VALUES=(
@@ -62,9 +69,15 @@ ssh-keygen -q -t ed25519 -N "" -C stack-test -f "${WORK}/key"
     echo "OPENCLAW_HINDSIGHT_API_KEY=${SECRET_VALUES[6]}"
 } > "${ENV_FILE}"
 
+# every compose call reads the env file, so the stack is removed once it exists
+stack_down || { rm -rf "${WORK}"; exit 1; }
+stack_trap cleanup
+
 echo "==> Stack security contract: agent without credentials"
 
-compose up -d --no-build openclaw-sandbox openclaw-gateway >/dev/null 2>&1
+stack_private_build openclaw-sandbox openclaw-gateway || exit 1
+compose build --quiet openclaw-sandbox openclaw-gateway || exit 1
+compose up -d --no-build openclaw-sandbox openclaw-gateway >/dev/null || exit 1
 GATEWAY="$(compose ps -q openclaw-gateway)"
 SANDBOX="$(compose ps -q openclaw-sandbox)"
 
@@ -86,6 +99,7 @@ fi
 
 if [[ -n "${HEALTHY}" ]]; then
     EXPLAIN=$(docker exec "${GATEWAY}" node openclaw.mjs sandbox explain --json 2>/dev/null)
+    EXPLAIN_STATUS=$?
     # parse the JSON document out of the command output and check the policy
     POLICY=$(printf '%s' "${EXPLAIN}" | docker exec -i "${GATEWAY}" node -e '
         const text = require("fs").readFileSync(0, "utf8")
@@ -99,21 +113,29 @@ if [[ -n "${HEALTHY}" ]]; then
         if (explain.elevated.allowedByConfig !== false) problems.push("elevated mode allowed by config")
         console.log(problems.length ? problems.join("; ") : "ok")
     ' 2>&1)
-    if [[ "${POLICY}" == "ok" ]]; then
+    # under pipefail, the status of the parser and of the docker exec around it
+    POLICY_STATUS=$?
+    if [[ ${EXPLAIN_STATUS} -eq 0 && ${POLICY_STATUS} -eq 0 && "${POLICY}" == "ok" ]]; then
         _pass "agent_tool_policy"
     else
-        _fail "agent_tool_policy" "${POLICY}"
+        _fail "agent_tool_policy" "sandbox explain ended with ${EXPLAIN_STATUS}, the policy check with ${POLICY_STATUS}: ${POLICY}"
     fi
 fi
 
 if [[ -n "${SANDBOX}" ]]; then
     SANDBOX_ENV=$(docker exec "${SANDBOX}" env 2>&1)
-    SANDBOX_SECRET_FILES=$(docker exec "${SANDBOX}" sh -c 'ls /run/secrets 2>/dev/null' 2>&1)
+    SANDBOX_ENV_STATUS=$?
+    # /run/secrets is listed only where it exists, so an absent directory ends
+    # with 0 and no output, and a listing that fails ends with its own status
+    SANDBOX_SECRET_FILES=$(docker exec "${SANDBOX}" sh -c 'if [ -e /run/secrets ]; then ls /run/secrets; fi' 2>&1)
+    SANDBOX_SECRET_FILES_STATUS=$?
     LEAKED=""
     for value in "${SECRET_VALUES[@]}"; do
         [[ "${SANDBOX_ENV}" == *"${value}"* ]] && LEAKED="${LEAKED} ${value}"
     done
-    if [[ -z "${LEAKED}" && -z "${SANDBOX_SECRET_FILES}" ]]; then
+    if [[ ${SANDBOX_ENV_STATUS} -ne 0 || ${SANDBOX_SECRET_FILES_STATUS} -ne 0 ]]; then
+        _fail "sandbox_holds_no_credential" "the environment (exit ${SANDBOX_ENV_STATUS}) or /run/secrets (exit ${SANDBOX_SECRET_FILES_STATUS}) of the sandbox could not be read"
+    elif [[ -z "${LEAKED}" && -z "${SANDBOX_SECRET_FILES}" ]]; then
         _pass "sandbox_holds_no_credential"
     else
         _fail "sandbox_holds_no_credential" "in the sandbox:${LEAKED} ${SANDBOX_SECRET_FILES}"

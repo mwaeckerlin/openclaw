@@ -1,0 +1,24 @@
+# Added to docker-compose.yml by stack_private_build of tests/stack.sh: the
+# product images, built from this checkout as `npm run build` builds them, under
+# the private tags of one stack instead of mwaeckerlin/openclaw:*, with the
+# owner of the checkout and the stack as labels.
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  openclaw.e2e-owner: ${E2E_OWNER:?build through stack_private_build of tests/stack.sh}
+  openclaw.e2e-stack: ${COMPOSE_PROJECT_NAME:?build through stack_private_build of tests/stack.sh}
+
+services:
+  openclaw-gateway:
+    image: ${OPENCLAW_E2E_GATEWAY_IMAGE:?build through stack_private_build of tests/stack.sh}
+    build:
+      labels: *labels
+
+  openclaw-alert-relay:
+    image: ${OPENCLAW_E2E_ALERT_RELAY_IMAGE:?build through stack_private_build of tests/stack.sh}
+    build:
+      labels: *labels
+
+  openclaw-sandbox:
+    image: ${OPENCLAW_E2E_SANDBOX_IMAGE:?build through stack_private_build of tests/stack.sh}
+    build:
+      labels: *labels

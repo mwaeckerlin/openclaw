@@ -1,0 +1,230 @@
+# End-to-end stack of tests/subscription.sh: the gateway with the plugin
+# litellm-subscription, a real LiteLLM whose models reach a simulated OpenAI
+# that refuses them, a real Alertmanager and a real Grafana that send alerts to
+# the route /alerts through its relay, and the browsers in the network
+# namespace of the gateway, so they open the Control UI on the loopback
+# address as an operator on the gateway host does. The tokens and keys are
+# test values of this stack only, handed in by tests/subscription.sh. The
+# images of this project derive from the ones the runner built from this
+# checkout under the private tags of the stack, under the compose project of
+# the checkout.
+
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  openclaw.e2e-owner: ${E2E_OWNER:?run the stack through tests/subscription.sh}
+
+x-gateway: &gateway
+  context: .
+  dockerfile_inline: FROM ${OPENCLAW_E2E_GATEWAY_IMAGE:?run the stack through tests/subscription.sh}
+
+services:
+  openclaw-gateway:
+    labels: *labels
+    build: *gateway
+    environment:
+      OPENCLAW_SANDBOX_SSH_PRIVATE_KEY: "-----BEGIN OPENSSH PRIVATE KEY-----\\ntest\\n-----END OPENSSH PRIVATE KEY-----"
+      # no sandbox container in this stack: the agent answers in the gateway
+      OPENCLAW_AGENT_SANDBOX_MODE: "off"
+      LITELLM_BASE_URL: http://litellm:4000
+      OPENCLAW_PRIMARY_MODEL: litellm/mysubs/gpt-test
+      LITELLM_SUBSCRIPTION_LOGIN_URL: https://litellm.example.org/mysubs
+      # the origin of the browser of this stack, so the gateway takes its
+      # connection by the configured origin and never by the Host header
+      OPENCLAW_ALLOWED_ORIGINS_JSON: '["http://127.0.0.1:18789"]'
+      OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK: "false"
+    secrets:
+      - openclaw_gateway_token
+      - openclaw_alert_token
+      - openclaw_hooks_token
+      - litellm_api_key
+    networks:
+      - models
+      - alert-relay
+      - harness
+
+  # the relay of the alert route, alone with Alertmanager and Grafana in their
+  # network, as openclaw-alert-relay of docker-compose.yml
+  openclaw-alert-relay:
+    labels: *labels
+    build:
+      context: .
+      dockerfile_inline: FROM ${OPENCLAW_E2E_ALERT_RELAY_IMAGE:?run the stack through tests/subscription.sh}
+    networks:
+      - grafana
+      - alert-relay
+
+  litellm:
+    labels: *labels
+    image: ghcr.io/berriai/litellm:main-latest
+    # the image runs as root unless told otherwise; its caches go to HOME
+    user: "1000:1000"
+    command: ["--config", "/etc/litellm.yaml", "--port", "4000"]
+    configs:
+      - source: litellm
+        target: /etc/litellm.yaml
+    environment:
+      HOME: /tmp
+      LITELLM_MASTER_KEY: ${OPENCLAW_E2E_LITELLM_KEY}
+      # the stack has no internet access; LiteLLM takes the cost map it ships
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    networks:
+      - models
+
+  # OpenAI, which no container can run, as it answers a key it does not take
+  # and a request it refuses
+  openai-unauthorized:
+    labels: *labels
+    build: *gateway
+    entrypoint: ["node", "/etc/openai-unauthorized.cjs"]
+    configs:
+      - source: openai-unauthorized
+        target: /etc/openai-unauthorized.cjs
+    networks:
+      - models
+
+  alertmanager:
+    labels: *labels
+    image: prom/alertmanager:latest
+    # nobody, the user of the image
+    user: "65534:65534"
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    configs:
+      - source: alertmanager
+        target: /etc/alertmanager/alertmanager.yml
+    secrets:
+      - openclaw_alert_token
+    networks:
+      - grafana
+      - harness
+
+  grafana:
+    labels: *labels
+    image: grafana/grafana:latest
+    # grafana, the user of the image
+    user: "472"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${OPENCLAW_E2E_GRAFANA_PASSWORD}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    networks:
+      - grafana
+      - harness
+
+  # pytest with Playwright, Chromium and Firefox; 127.0.0.1:18789 is the
+  # gateway
+  browser:
+    labels: *labels
+    build: browser
+    network_mode: "service:openclaw-gateway"
+    environment:
+      GATEWAY_URL: http://127.0.0.1:18789
+      ALERT_URL: http://openclaw-alert-relay:8080/alerts
+      HOOKS_URL: http://openclaw-gateway:18789/hooks
+      ALERTMANAGER_URL: http://alertmanager:9093
+      GRAFANA_URL: http://grafana:3000
+      LOGIN_URL: https://litellm.example.org/mysubs
+      OPENCLAW_E2E_GATEWAY_TOKEN: ${OPENCLAW_E2E_GATEWAY_TOKEN}
+      OPENCLAW_E2E_ALERT_TOKEN: ${OPENCLAW_E2E_ALERT_TOKEN}
+      OPENCLAW_E2E_HOOKS_TOKEN: ${OPENCLAW_E2E_HOOKS_TOKEN}
+      OPENCLAW_E2E_GRAFANA_PASSWORD: ${OPENCLAW_E2E_GRAFANA_PASSWORD}
+
+configs:
+  litellm:
+    content: |
+      # OpenClaw puts the key of a provider on hold after an authentication
+      # failure, for every model of that provider; so the subscription model
+      # the tests call again and again fails with a refused request, which
+      # sets no hold, and the expired login answers once, as the last call of
+      # tests/subscription.sh
+      model_list:
+        - model_name: mysubs/gpt-test
+          litellm_params:
+            model: openai/gpt-test
+            api_base: http://openai-unauthorized:4000/v1
+            api_key: sk-of-the-simulated-account
+        # a failing model outside the subscription prefix: no login link
+        - model_name: plain/gpt-test
+          litellm_params:
+            model: openai/gpt-plain
+            api_base: http://openai-unauthorized:4000/v1
+            api_key: sk-of-the-simulated-account
+        # the subscription whose login expired
+        - model_name: mysubs/gpt-expired
+          litellm_params:
+            model: openai/gpt-expired
+            api_base: http://openai-unauthorized:4000/v1
+            api_key: sk-of-the-simulated-account
+      litellm_settings:
+        num_retries: 0
+      router_settings:
+        disable_cooldowns: true
+  openai-unauthorized:
+    content: |
+      // two answers of the OpenAI API: to a key it does not accept, HTTP 401
+      // with code invalid_api_key (model gpt-expired); to a request it
+      // refuses, HTTP 400 with type invalid_request_error (every other model)
+      require("http").createServer((req, res) => {
+        let body = ""
+        req.on("data", (chunk) => (body += chunk))
+        req.on("end", () => {
+          let model = ""
+          try { model = JSON.parse(body).model ?? "" } catch {}
+          console.log("REQUEST", req.method, req.url, "model=" + model)
+          const expired = model === "gpt-expired"
+          res.writeHead(expired ? 401 : 400, { "content-type": "application/json" })
+          res.end(JSON.stringify({ error: expired ? {
+            message: "Incorrect API key provided: sk-of-th**************ount. You can find your API key at https://platform.openai.com/account/api-keys.",
+            type: "invalid_request_error", param: null, code: "invalid_api_key" } : {
+            message: "The simulated OpenAI of tests/subscription refuses every request to " + model + ".",
+            type: "invalid_request_error", param: null, code: null } }))
+        })
+      }).listen(4000)
+  alertmanager:
+    content: |
+      route:
+        receiver: openclaw
+        group_by: [alertname]
+        group_wait: 1s
+        group_interval: 1s
+        repeat_interval: 1h
+      receivers:
+        - name: openclaw
+          webhook_configs:
+            - url: http://openclaw-alert-relay:8080/alerts
+              send_resolved: true
+              http_config:
+                authorization:
+                  type: Bearer
+                  credentials_file: /run/secrets/openclaw_alert_token
+
+secrets:
+  openclaw_gateway_token:
+    environment: OPENCLAW_E2E_GATEWAY_TOKEN
+  openclaw_alert_token:
+    environment: OPENCLAW_E2E_ALERT_TOKEN
+  openclaw_hooks_token:
+    environment: OPENCLAW_E2E_HOOKS_TOKEN
+  litellm_api_key:
+    environment: OPENCLAW_E2E_LITELLM_KEY
+
+networks:
+  # the gateway, LiteLLM and the simulated OpenAI, without internet access
+  models:
+    internal: true
+    labels: *labels
+  # the relay, Alertmanager and Grafana, as the network gateway-grafana of
+  # docker-compose.yml
+  grafana:
+    internal: true
+    labels: *labels
+  # the gateway and the relay, as the network gateway-alert-relay
+  alert-relay:
+    internal: true
+    labels: *labels
+  # the tests only: the browser, in the network namespace of the gateway,
+  # reaches the APIs of Alertmanager and Grafana here, while their alerts go
+  # to the relay; that nothing but the relay stands in gateway-grafana of
+  # docker-compose.yml is measured by tests/alert-network.sh
+  harness:
+    internal: true
+    labels: *labels

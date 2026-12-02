@@ -1,0 +1,7 @@
+# The relay of the alert route: the only container of the stack in the network
+# gateway-grafana. It forwards the address OPENCLAW_ALERT_PATH to the gateway
+# and answers every other address with 404.
+FROM mwaeckerlin/nginx
+ENV OPENCLAW_ALERT_PATH="/alerts"
+ENV OPENCLAW_ALERT_UPSTREAM="openclaw-gateway:18789"
+COPY files/alert-relay.conf /etc/nginx.template/locations.d/default.conf
