@@ -47,6 +47,14 @@ def wait_for(url, ok, timeout=300, **request):
     raise TimeoutError(f"{url} was not ready within {timeout}s: {last}")
 
 
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(items):
+    """the tests of test_hooks.py last, after pytest grouped the others by
+    engine: a wake starts a turn of the main session, whose failing model posts
+    a notice into the chat where the browser tests count notices"""
+    items.sort(key=lambda item: item.module.__name__ == "test_hooks")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def services_ready():
     wait_for(GATEWAY_URL + "/healthz", lambda response: response.ok)
@@ -84,17 +92,39 @@ def page(context):
     return context.new_page()
 
 
+def gate_state(page: Page):
+    """the address, the text of the login gate and the number of characters in
+    its secret field, for the report of a failing test"""
+    try:
+        card = page.locator(".login-gate__card").first.inner_text(timeout=5_000)
+        held = len(page.locator("#login-gate-credential").input_value(timeout=5_000))
+    except Exception as error:  # the report must not hide the original failure
+        return f"page {page.url}; the login gate could not be read: {error}"
+    return f"page {page.url}; secret field holds {held} characters; card: {card[-1500:]!r}"
+
+
 def open_control_ui(page: Page):
-    """the Control UI at its root; the login gate gets the gateway token where it
-    asks for it, a tab that already holds it connects by itself"""
+    """the Control UI at its root; where the login gate asks for the gateway
+    token, the token goes into its secret field and «Connect» sends it, as an
+    operator does; a tab that already holds the token connects by itself"""
     page.goto(GATEWAY_URL + "/")
-    gate = page.locator("#login-gate-credential")
+    asks = page.get_by_role("heading", name="This Gateway expects its token", exact=True)
     composer = page.locator(COMPOSER)
-    expect(gate.or_(composer).first).to_be_visible(timeout=60_000)
-    if gate.is_visible():
-        gate.fill(GATEWAY_TOKEN)
-        gate.press("Enter")
-    expect(page.locator(".login-gate__card")).to_have_count(0, timeout=60_000)
+    card = page.locator(".login-gate__card")
+    try:
+        expect(asks.or_(composer).first).to_be_visible(timeout=60_000)
+    except AssertionError as error:
+        raise AssertionError(f"neither the token request nor the chat: {error}; {gate_state(page)}") from error
+    # the request for the token stays until the operator answers it
+    if asks.is_visible():
+        secret = page.locator("#login-gate-credential")
+        secret.fill(GATEWAY_TOKEN)
+        expect(secret).to_have_value(GATEWAY_TOKEN)
+        card.get_by_role("button", name="Connect", exact=True).click()
+    try:
+        expect(card).to_have_count(0, timeout=60_000)
+    except AssertionError as error:
+        raise AssertionError(f"the login gate stays open: {error}; {gate_state(page)}") from error
 
 
 @pytest.fixture

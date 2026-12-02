@@ -191,10 +191,13 @@ done
 [[ -n "${LITELLM_UP}" ]] && _pass "litellm_ready" || { _fail "litellm_ready" "$("${COMPOSE[@]}" logs --tail 40 litellm 2>&1)"; exit 1; }
 
 # the plugin loads from the image without a diagnostic of its own, in a log
-# that was read
+# that was read; a counter of failures at zero in the startup trace of the
+# gateway, such as loadFailedCount=0.0, is none
 LOG=$("${COMPOSE[@]}" logs openclaw-gateway 2>&1)
 LOG_STATUS=$?
-PROBLEMS=$(grep -i "litellm-subscription" <<< "${LOG}" | grep -iE "error|fail|blocked|invalid|refused")
+PROBLEMS=$(grep -i "litellm-subscription" <<< "${LOG}" \
+    | sed -E 's/[[:alpha:]]*(fail|error)[[:alpha:]]*=0+(\.0+)?([^[:alnum:]._]|$)/\3/gI' \
+    | grep -iE "error|fail|blocked|invalid|refused")
 if [[ ${LOG_STATUS} -ne 0 ]]; then
     _fail "plugin_loads_without_diagnostic" "the log of the gateway could not be read (exit ${LOG_STATUS}): $(tail -n 3 <<< "${LOG}")"
 elif [[ -z "${PROBLEMS}" ]]; then

@@ -79,10 +79,10 @@ else
 fi
 
 # the MCP request a client of the agent sends: JSON-RPC over HTTP, the answer
-# as JSON or as a server-sent event
+# as JSON or as a server-sent event; the line of an event is taken once
 CALL='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gitea_users_rest","arguments":{"operationId":"userGetCurrent","parameters":{}}}}'
 LOGIN=$(as_agent "curl -sS --max-time 60 -X POST \"\${MCP_GITEA_URL}/\" -H 'content-type: application/json' \
-    -H 'accept: application/json, text/event-stream' -d '${CALL}' | sed -n 's/^data: //p; /^{/p' \
+    -H 'accept: application/json, text/event-stream' -d '${CALL}' | sed -n -e 's/^data: //p' -e t -e '/^{/p' \
     | jq -r '.result.content[0].text' | jq -r '.data.login'" 2>&1)
 if [[ "${LOGIN}" == "agent" ]]; then
     _pass "gitea_reached_through_mcp_gitea_url"

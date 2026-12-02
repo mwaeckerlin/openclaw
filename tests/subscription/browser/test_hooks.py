@@ -6,8 +6,10 @@ import requests
 
 from conftest import HOOKS_TOKEN, HOOKS_URL
 
-# a wake for the next heartbeat queues a system event and starts no agent run
-WAKE = {"text": "Webhook check of the subscription test", "mode": "next-heartbeat", "agentId": "main"}
+# the mode "now", the default of OpenClaw, starts a turn of the main session;
+# "next-heartbeat" needs a scheduled automation of that session, which the
+# stack has not
+WAKE = {"text": "Webhook check of the subscription test", "mode": "now", "agentId": "main"}
 
 
 def wake(headers):

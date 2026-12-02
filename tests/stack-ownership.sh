@@ -1066,6 +1066,15 @@ for status in 1 0; do
     _rule 'chat.history.*plain-check' "${status}" '[]'
     _observe "subscription_plain_history_read_ending_with_${status}_$(_ends "${verdict}")" subscription.sh "  ${verdict}  failed_model_without_prefix_gets_no_link" ""
 done
+# subscription: the startup trace of the gateway counts the failures of the
+# plugin; counters at zero are no diagnostic, a counter above zero is one
+TRACE='openclaw-gateway-1  | [gateway] startup trace: plugins.gateway-load.plugin.litellm-subscription loadMs=911.2 loadFailedCount=0.0 registerFailedCount=0.0 workersStarted=1'
+for count in 0.0 1.0; do
+    verdict=PASS; [[ ${count} == 1.0 ]] && verdict=FAIL
+    _rule "${HEALTH}" 0 healthy
+    _rule 'logs openclaw-gateway$' 0 "${TRACE/registerFailedCount=0.0/registerFailedCount=${count}}"
+    _observe "subscription_startup_trace_with_register_failures_${count}_$(_ends "${verdict}")" subscription.sh "  ${verdict}  plugin_loads_without_diagnostic" ""
+done
 
 # oidc: the status the gateway answers on loopback, from a probe that failed after printing 200
 for status in 1 0; do

@@ -4,6 +4,7 @@ Each task records its date, status and requester, newest first. Remove an entry 
 
 ## Maintainer orders
 
+- 2026-12-02 · built, tests pending · Marc, through mwaeckerlin: adapt to OpenClaw 2026.12.1 so the pipeline of `openclaw/openclaw:latest` is green again: wake mode of the webhook test, the tab in the Pages menu, the login gate in Firefox, the plugin diagnostic and the MCP answer as a server-sent event (F12–F15, F17); release 1.1.14.
 - 2026-11-30 · open · follow-up to F18: preserve the MCP gateway's `openclaw` commands in trusted-proxy mode. OpenClaw refuses its gateway token in this mode, so the MCP gateway needs a supported authentication method (F4, F18).
 - 2026-11-29 · built, npnp proof recorded, full `npm test` pending · Marc, through mwaeckerlin: provide optional sign-in through an OIDC identity provider, using `mwaeckerlin/reverse-proxy` with `OIDC_AUTH` and OpenClaw's trusted-proxy mode (F18).
 - 2026-11-02 · open; image prerequisite recorded · Marc, through development/coder: package the `mcp-gitea` skill in the sandbox once `mwaeckerlin/mcp-gitea` is available on Docker Hub. Add its `FROM` and `COPY --from` beside the GitHub MCP skill in `Dockerfile.sandbox`, as in Hermes.

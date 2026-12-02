@@ -43,7 +43,7 @@ Keep API keys, passwords and private keys out of the conversation. The operator 
 
 ### Subscription login
 
-When the operator configures a LiteLLM subscription sign-in address, the sidebar contains **Subscription login**. Open it and select **Sign in at LiteLLM**. The provider sign-in page opens in a new browser tab; the Control UI stays open. The page also shows the address for copying.
+When the operator configures a LiteLLM subscription sign-in address, the **Pages** menu of the sidebar contains **Subscription login**. Open it and select **Sign in at LiteLLM**. The provider sign-in page opens in a new browser tab; the Control UI stays open. The page also shows the address for copying.
 
 A failed subscription model can add its sign-in link to the chat. The notice identifies a failed model call; an expired sign-in is one possible cause. Sign in again when needed, then submit the task again. The operator configures the address and permitted plugin pages under [Subscription login settings](#subscription-login-settings).
 

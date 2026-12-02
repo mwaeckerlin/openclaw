@@ -1,5 +1,5 @@
 """The Control UI tab "Subscription login" of the plugin litellm-subscription:
-it stands in the sidebar, its page shows the link of
+it stands in the Pages menu of the sidebar, its page shows the link of
 LITELLM_SUBSCRIPTION_LOGIN_URL, and the link opens that address in a new tab."""
 from urllib.parse import parse_qs, urlparse
 
@@ -19,7 +19,14 @@ INVENTORY = [
 
 
 def open_tab(page: Page):
-    page.get_by_text("Subscription login", exact=True).first.click()
+    """the entry of the tab in the Pages menu, which the button «Pages» of the
+    sidebar opens"""
+    sidebar = page.locator("openclaw-app-sidebar:visible")
+    pages_button = sidebar.get_by_role("button", name="Pages", exact=True)
+    expect(pages_button).to_be_visible(timeout=60_000)
+    if pages_button.get_attribute("aria-expanded") != "true":
+        pages_button.click()
+    sidebar.locator(".sidebar-pages-menu").get_by_role("link", name="Subscription login", exact=True).click()
     expect(page.locator(PAGE + " a")).to_be_visible(timeout=60_000)
 
 

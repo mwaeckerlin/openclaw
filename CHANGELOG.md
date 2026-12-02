@@ -1,3 +1,10 @@
+- 2026-12-02 **1.1.14**
+    - Adapted to OpenClaw 2026.12.1. Operators find the tab **Subscription login** in the **Pages** menu of the sidebar, which the button **Pages** opens.
+    - OpenClaw 2026.12.1 answers a webhook wake in the legacy mode `next-heartbeat` with 503 unless a scheduled automation of the session takes it. Callers of `/hooks/wake` send the mode `now`, the default; the webhook test does the same and runs after the browser tests, because the wake starts a turn of the main session.
+    - The subscription test no longer counts the zero failure counters of the gateway's startup trace, such as `loadFailedCount=0.0`, as a plugin error; a counter above zero still fails it.
+    - The browser tests sign in to the Control UI with the button **Connect** once the login gate asks for the token, and a failed sign-in reports the text of the gate.
+    - The MCP test reads an answer of `mwaeckerlin/mcp-gitea` sent as a server-sent event once; before, it read the line of the event twice.
+
 - 2026-12-01 **1.1.13**
     - Operators can sign in through an OIDC identity provider such as Authentik. Trusted-proxy mode supports allowed users, optional browser pairing and per-user scopes. Chat notes use the gateway password in this mode. Missing proxy or password settings and a conflicting gateway token stop startup with a diagnostic. The MCP gateway still requires token mode for its OpenClaw commands. The README example sends the path without sign-in to the alert relay, because the gateway opens its websocket on every path.
     - Model-discovery warnings omit usernames, passwords, queries and fragments from the configured LiteLLM and OpenAI addresses.
