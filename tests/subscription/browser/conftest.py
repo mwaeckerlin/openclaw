@@ -106,7 +106,8 @@ def gate_state(page: Page):
 def open_control_ui(page: Page):
     """the Control UI at its root; where the login gate asks for the gateway
     token, the token goes into its secret field and «Connect» sends it, as an
-    operator does; a tab that already holds the token connects by itself"""
+    operator does; a tab that already holds the token connects by itself. An
+    Enter right after fill() would be lost in Firefox, see test_failed_model.py"""
     page.goto(GATEWAY_URL + "/")
     asks = page.get_by_role("heading", name="This Gateway expects its token", exact=True)
     composer = page.locator(COMPOSER)

@@ -41,7 +41,11 @@ def expect_one_notice_after(page: Page, message):
 def test_a_failed_subscription_model_shows_the_login_link_once(main_chat: Page):
     message = f"Hello from the subscription test e2e-{uuid.uuid4().hex[:8]}"
     composer = main_chat.locator(COMPOSER)
-    composer.fill(message)
+    # typed key by key, as an operator types: fill() in Firefox commits the text
+    # as an IME composition, and the Control UI ignores an Enter that follows a
+    # composition within 100 ms
+    composer.press_sequentially(message)
+    expect(composer).to_have_value(message)
     composer.press("Enter")
     expect_one_notice_after(main_chat, message)
     # the transcript holds the notice once for the one run

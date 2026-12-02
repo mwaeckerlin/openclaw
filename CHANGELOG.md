@@ -1,3 +1,6 @@
+- 2026-12-02 **1.1.15**
+    - The Firefox run of the failed-model test types its chat message key by key before it presses Enter. Playwright's `fill()` in Firefox enters text as an IME composition, and the Control UI ignores an Enter within 100 ms after a composition, so the message was never sent.
+
 - 2026-12-02 **1.1.14**
     - Adapted to OpenClaw 2026.12.1. Operators find the tab **Subscription login** in the **Pages** menu of the sidebar, which the button **Pages** opens.
     - OpenClaw 2026.12.1 answers a webhook wake in the legacy mode `next-heartbeat` with 503 unless a scheduled automation of the session takes it. Callers of `/hooks/wake` send the mode `now`, the default; the webhook test does the same and runs after the browser tests, because the wake starts a turn of the main session.
