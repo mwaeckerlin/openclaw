@@ -141,15 +141,17 @@ if ! stack_container run -d "${STACK_LABELS[@]}" --name "${STALLED}" --network "
 else
     STALLED_ID="${STACK_CONTAINER}"
     sleep 2
-    START=$(date +%s)
     # the outer limit keeps a command without its own limit from blocking the
-    # suite; a client it cut off stays for the final cleanup, by its stack label
+    # suite; a client it cut off stays for the final cleanup, by its stack label.
+    # The wait is timed inside the container: the machine queue can pause this
+    # script, never the container, so a clock here would count the pause
     STALL=$(timeout 60 docker run --rm "${STACK_LABELS[@]}" --name "${STALLED}-client" --network "${NETWORK}" -e "OPENCLAW_OPENCODE_URL=http://${STALLED}:4096" \
-        -e OPENCLAW_OPENCODE_TIMEOUT=3 --entrypoint opencode-delegate "${IMAGE}" "Reply with exactly: pong" 2>&1)
+        -e OPENCLAW_OPENCODE_TIMEOUT=3 --entrypoint sh "${IMAGE}" \
+        -c 'start=$(date +%s); opencode-delegate "Reply with exactly: pong"; status=$?; echo "waited $(( $(date +%s) - start ))s"; exit ${status}' 2>&1)
     STALL_STATUS=$?
-    STALL_SECONDS=$(( $(date +%s) - START ))
+    STALL_SECONDS=$(sed -n 's/^waited \([0-9][0-9]*\)s$/\1/p' <<< "${STALL}")
     stack_rm "${STALLED_ID}" || _fail "container_removed_in_the_run" "the server ${STALLED_ID} stays"
-    if [[ ${STALL_STATUS} -eq 4 && "${STALL}" == *"did not answer within 3s"* && ${STALL_SECONDS} -lt 30 ]]; then
+    if [[ ${STALL_STATUS} -eq 4 && "${STALL}" == *"did not answer within 3s"* && -n "${STALL_SECONDS}" && ${STALL_SECONDS} -lt 30 ]]; then
         _pass "stalled_server_ends_the_wait"
     else
         _fail "stalled_server_ends_the_wait" "exit ${STALL_STATUS} after ${STALL_SECONDS}s: ${STALL}"

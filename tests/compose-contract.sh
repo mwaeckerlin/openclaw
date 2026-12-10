@@ -70,7 +70,8 @@ else
     fi
 
     if grep -q 'COPY --from=mcp_gateway_skills' Dockerfile.sandbox \
-        && grep -q 'COPY --from=mcp_github_skills' Dockerfile.sandbox; then
+        && grep -q 'COPY --from=mcp_github_skills' Dockerfile.sandbox \
+        && grep -q 'COPY --from=mcp_gitea_skills' Dockerfile.sandbox; then
         _pass "skills_copied"
     else
         _fail "skills_copied" "MCP skills not copied into the sandbox"

@@ -3,7 +3,7 @@
 # time, and installs the skills it ships into the workspaces.
 #
 #   - every skill the image ships lies in a directory of its own under
-#     /app/skills with its SKILL.md, the MCP gateway and GitHub skills included
+#     /app/skills with its SKILL.md, the MCP gateway, GitHub and Gitea skills included
 #   - the sandbox starts on a fresh volume, mounted as in the stack (the
 #     workspace volume on the home directory, the media volume below it),
 #     installs the skills into the workspaces and starts sshd; a second start
@@ -29,7 +29,7 @@ SOURCE="${1:-the sandbox of this checkout}"
 IMAGE="${OPENCLAW_E2E_SANDBOX_IMAGE}"
 PREFIX="${COMPOSE_PROJECT_NAME}"
 HOME_DIR="/home/somebody"
-MCP_SKILLS=(openclaw-mcp-gateway mcp-github)
+MCP_SKILLS=(openclaw-mcp-gateway mcp-github mcp-gitea)
 SANDBOX_ID=""
 PASS=0
 FAIL=0

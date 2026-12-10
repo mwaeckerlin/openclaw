@@ -1,3 +1,7 @@
+- 2026-12-10 **1.1.16**
+    - The sandbox image carries the skill of `mwaeckerlin/mcp-gitea` beside the GitHub MCP skill, so the agent finds how to use the Gitea MCP server at `MCP_GITEA_URL`.
+    - The test of a stalled OpenCode server times the wait inside the client container. Timed by the test script, a pause of the run by the machine queue counted as waiting time and failed the test after 45s, although the client had ended its wait with the 3s message and exit 4.
+
 - 2026-12-02 **1.1.15**
     - The Firefox run of the failed-model test types its chat message key by key before it presses Enter. Playwright's `fill()` in Firefox enters text as an IME composition, and the Control UI ignores an Enter within 100 ms after a composition, so the message was never sent.
 
