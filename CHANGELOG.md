@@ -1,3 +1,6 @@
+- 2026-12-10 **1.1.17**
+    - The OIDC test of the gateway password on loopback asks again while the gateway answers 503 «Tool policies are starting. Please retry.». OpenClaw 2026.12.7 answers so after the password until its plugin runtime is ready, and on the GitHub runner that took 100s after `/healthz` turned healthy, so the test failed the pipeline of 1.1.16.
+
 - 2026-12-10 **1.1.16**
     - The sandbox image carries the skill of `mwaeckerlin/mcp-gitea` beside the GitHub MCP skill, so the agent finds how to use the Gitea MCP server at `MCP_GITEA_URL`.
     - The test of a stalled OpenCode server times the wait inside the client container. Timed by the test script, a pause of the run by the machine queue counted as waiting time and failed the test after 45s, although the client had ended its wait with the 3s message and exit 4.

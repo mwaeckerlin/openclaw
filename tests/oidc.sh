@@ -73,12 +73,23 @@ fi
 
 # the gateway password opens the HTTP API from the gateway's own loopback
 # address, so its refusal from another address in the browser suite is no
-# wrong password
+# wrong password. After the password, OpenClaw answers 503 «Tool policies are
+# starting. Please retry.» with Retry-After until its plugin runtime is ready,
+# which can be minutes after /healthz turned healthy, so the probe asks again
+# on 503 for up to 300s.
 STATUS=$("${COMPOSE[@]}" exec -T openclaw-gateway node -e '
-    fetch("http://127.0.0.1:18789/tools/invoke", { method: "POST",
+    const invoke = () => fetch("http://127.0.0.1:18789/tools/invoke", { method: "POST",
         headers: { authorization: "Bearer " + process.argv[1], "content-type": "application/json" },
-        body: JSON.stringify({ tool: "sessions_list", args: {} }) })
-        .then((response) => console.log(response.status)).catch((error) => console.log(error.message))
+        body: JSON.stringify({ tool: "sessions_list", args: {} }) });
+    const deadline = Date.now() + 300000;
+    const probe = async () => {
+        for (;;) {
+            const response = await invoke();
+            if (response.status !== 503 || Date.now() > deadline) return response.status;
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+    };
+    probe().then((status) => console.log(status)).catch((error) => console.log(error.message))
 ' "${OPENCLAW_E2E_GATEWAY_PASSWORD_HELD}" 2>&1)
 STATUS_EXIT=$?
 if [[ ${STATUS_EXIT} -eq 0 && "${STATUS}" == 200 ]]; then
