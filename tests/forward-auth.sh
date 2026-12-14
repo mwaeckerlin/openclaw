@@ -189,6 +189,8 @@ if [[ ${CRON_JOBS_STATUS} -eq 0 && "${CRON_TAG:-}" == JOBS ]]; then
     # answered completion; nothing else in the stack asks the model
     OLLAMA_LOG=$("${COMPOSE[@]}" logs --no-color ollama 2>&1)
     COMPLETIONS=$(grep -c -E '\| 200 \|.*POST +"/v1/chat/completions"' <<< "${OLLAMA_LOG}")
+    # each request of the model with its status, duration and client address
+    grep -E '\[GIN\].*"/v1/chat/completions"' <<< "${OLLAMA_LOG}" | sed 's/^/        /'
     for name in cron_agent_turn_runs_at_its_time cron_command_runs_at_its_time; do
         line=$(grep -m 1 -E "^(PASS|FAIL) ${name}:" <<< "${CRON_CHECK}")
         if [[ "${name}" == cron_agent_turn_runs_at_its_time && "${line}" == "PASS ${name}:"* && ${COMPLETIONS} -eq 0 ]]; then

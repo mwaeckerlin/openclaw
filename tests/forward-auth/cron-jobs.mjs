@@ -36,20 +36,20 @@ const [action, ...args] = process.argv.slice(1)
 const COMMAND_OUTPUT = "cron-command-ran"
 // the scheduler arms its timer for 60s at most, and a loaded machine adds to it
 const LATEST_START_MS = 120_000
-// qwen3:0.6b on the CPU of a loaded machine reads the system prompt of the
-// agent turn for minutes
+// qwen3:0.6b on the CPU of a loaded runner can need minutes for the turn
 const CHECK_MS = 300_000
 
 async function add() {
   const atMs = Date.now() + 15_000
   const at = new Date(atMs).toISOString()
   const common = { schedule: { kind: "at", at }, sessionTarget: "isolated", wakeMode: "now", delivery: { mode: "none" } }
-  // the light context and /no_think, which qwen3 answers without thinking first,
-  // keep the turn short on the CPU
+  // the light context, no tools (toolsAllow: [], so the prompt carries no tool
+  // schemas) and /no_think, which qwen3 answers without thinking first, keep
+  // the turn short on the CPU
   const agent = await rpc("cron.add", {
     ...common,
     name: "forward-auth cron agent turn",
-    payload: { kind: "agentTurn", message: "Report the scheduled check in one sentence. /no_think", lightContext: true },
+    payload: { kind: "agentTurn", message: "Report the scheduled check in one sentence. /no_think", lightContext: true, toolsAllow: [] },
   })
   const command = await rpc("cron.add", {
     ...common,

@@ -1,3 +1,6 @@
+- 2026-12-14 **1.1.19**
+    - The agent turn of the cron test in the forward-auth test runs without tools. With the schemas of every tool in its prompt, qwen3:0.6b on the CPU took 158.6s in the amd64 job of the 1.1.18 pipeline and had not answered 335s after the job time in both arm64 jobs, so they failed. Without tools the turn took 17.8s on a workstation instead of 117s. The test prints each request to Ollama with its duration.
+
 - 2026-12-14 **1.1.18**
     - The MCP gateway keeps its `openclaw` commands when the gateway signs users in through a reverse proxy. It signs in as a trusted proxy with its own user from a fixed address on its own network; the example compose file and the README show the settings and why no other service may join that network.
     - The README describes how administrators follow a group of the identity provider: the proxy sends the scopes of the user's groups, and the gateway requires them on every request. It names the audit finding this causes and the alternative of scopes per user name.
