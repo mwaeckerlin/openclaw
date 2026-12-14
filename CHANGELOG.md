@@ -1,3 +1,6 @@
+- 2026-12-14 **1.1.20**
+    - The forward-auth test reads the answer to a forged user header through Traefik by its status line. In the arm64 Firefox job of the 1.1.19 pipeline the 401 of the gateway arrived, and Playwright then stopped with «aborted» because the chunked body of that refusal broke off, so the image was not published.
+
 - 2026-12-14 **1.1.19**
     - The agent turn of the cron test in the forward-auth test runs without tools. With the schemas of every tool in its prompt, qwen3:0.6b on the CPU took 158.6s in the amd64 job of the 1.1.18 pipeline and had not answered 335s after the job time in both arm64 jobs, so they failed. Without tools the turn took 17.8s on a workstation instead of 117s. The test prints each request to Ollama with its duration.
 

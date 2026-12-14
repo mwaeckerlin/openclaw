@@ -175,17 +175,34 @@ def test_forged_headers_without_a_sign_in_are_sent_to_the_sign_in_by_the_outpost
     assert sends_to_the_sign_in(response.headers.get("Location", "")), dict(response.headers)
 
 
+def status_with_the_sign_in_of(ui, url, headers):
+    """Status and body start of a POST with the outpost cookie of the browser.
+
+    The status line decides the test. In the arm64 Firefox job of the 1.1.19
+    pipeline, Playwright's request read the 401 status line and then raised
+    «aborted» because the chunked body of the refusal broke off, so the body
+    is read only for the message of a failed assertion."""
+    cookies = {cookie["name"]: cookie["value"] for cookie in ui.context.cookies(OPENCLAW)}
+    with requests.post(url, json=INVOKE, headers=headers, cookies=cookies,
+                       allow_redirects=False, stream=True, timeout=60) as response:
+        try:
+            body = response.raw.read(500, decode_content=True).decode(errors="replace")
+        except Exception as error:  # urllib3 raises ProtocolError for a broken chunk
+            body = f"(body broke off: {error})"
+        return response.status_code, body
+
+
 def test_a_forged_user_header_through_traefik_is_replaced_by_the_signed_in_user(control_ui):
     # oc-guest signs in at Authentik and is no allowed user; the forged oc-admin would be
     ui = control_ui("oc-guest")
     ui.sign_in()
-    response = ui.context.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE, headers=FORGED, max_redirects=0)
-    assert response.status == 401, f"{response.status}: {response.text()[:500]}"
+    status, body = status_with_the_sign_in_of(ui, f"{OPENCLAW}/tools/invoke", FORGED)
+    assert status == 401, f"{status}: {body}"
     # the positive control: oc-user, an allowed user, gets through with the same headers
     ui = control_ui("oc-user")
     ui.sign_in()
-    response = ui.context.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE, headers=FORGED, max_redirects=0)
-    assert response.status == 200, f"{response.status}: {response.text()[:500]}"
+    status, body = status_with_the_sign_in_of(ui, f"{OPENCLAW}/tools/invoke", FORGED)
+    assert status == 200, f"{status}: {body}"
 
 
 def test_headers_from_an_address_outside_the_trusted_proxies_are_refused():
