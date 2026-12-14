@@ -1,0 +1,166 @@
+version: 1
+metadata:
+  name: openclaw forward-auth test
+entries:
+  # the blueprints of Authentik that create the scope mappings and flows the
+  # provider below finds, applied first
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: System - OAuth2 Provider - Scopes
+      required: true
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: System - Proxy Provider - Scopes
+      required: true
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: Default - Provider authorization flow (implicit consent)
+      required: true
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: Default - Provider invalidation flow
+      required: true
+  # the members of openclaw-users may use the application; the members of
+  # openclaw-admins also get operator.admin
+  - model: authentik_core.group
+    id: group-users
+    identifiers:
+      name: openclaw-users
+  - model: authentik_core.group
+    id: group-admins
+    identifiers:
+      name: openclaw-admins
+  # the members of openclaw-unmapped may use the application and get no scopes,
+  # as a user of a provider without the scope mapping
+  - model: authentik_core.group
+    id: group-unmapped
+    identifiers:
+      name: openclaw-unmapped
+  # oc-admin, oc-user and oc-unmapped are the users the gateway allows;
+  # oc-guest may use the application and is no user the gateway allows;
+  # oc-other may not use the application
+  - model: authentik_core.user
+    identifiers:
+      username: oc-admin
+    attrs:
+      name: OpenClaw Administrator
+      email: oc-admin@example.org
+      password: !Env OC_USER_PASSWORD
+      groups:
+        - !KeyOf group-users
+        - !KeyOf group-admins
+  - model: authentik_core.user
+    identifiers:
+      username: oc-user
+    attrs:
+      name: OpenClaw User
+      email: oc-user@example.org
+      password: !Env OC_USER_PASSWORD
+      groups:
+        - !KeyOf group-users
+  - model: authentik_core.user
+    identifiers:
+      username: oc-guest
+    attrs:
+      name: OpenClaw Guest
+      email: oc-guest@example.org
+      password: !Env OC_USER_PASSWORD
+      groups:
+        - !KeyOf group-users
+  - model: authentik_core.user
+    identifiers:
+      username: oc-unmapped
+    attrs:
+      name: OpenClaw User Without Scopes
+      email: oc-unmapped@example.org
+      password: !Env OC_USER_PASSWORD
+      groups:
+        - !KeyOf group-unmapped
+  - model: authentik_core.user
+    identifiers:
+      username: oc-other
+    attrs:
+      name: Other User
+      email: oc-other@example.org
+      password: !Env OC_USER_PASSWORD
+  # the scopes OpenClaw grants by default for every member of openclaw-users,
+  # and operator.admin for the administrators; the outpost sends them as
+  # X-OpenClaw-Scopes, and no such header for anybody else
+  - model: authentik_providers_oauth2.scopemapping
+    id: scope-openclaw-scopes
+    identifiers:
+      name: OpenClaw scopes by group
+    attrs:
+      scope_name: ak_proxy
+      description: OpenClaw scopes
+      expression: |
+        if not ak_is_group_member(request.user, name="openclaw-users"):
+            return {}
+        scopes = ["operator.read", "operator.write", "operator.approvals", "operator.questions"]
+        if ak_is_group_member(request.user, name="openclaw-admins"):
+            scopes = scopes + ["operator.admin"]
+        return {"ak_proxy": {"user_attributes": {"additionalHeaders": {"X-OpenClaw-Scopes": ",".join(scopes)}}}}
+  - model: authentik_providers_proxy.proxyprovider
+    id: provider
+    identifiers:
+      name: openclaw
+    attrs:
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      mode: forward_single
+      intercept_header_auth: true
+      external_host: http://openclaw:8080
+      # the managed mappings Authentik gives a proxy provider, and the scopes of OpenClaw
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/proxy/scope-proxy]]
+        - !KeyOf scope-openclaw-scopes
+  - model: authentik_core.application
+    id: application
+    identifiers:
+      slug: openclaw
+    attrs:
+      name: openclaw
+      provider: !KeyOf provider
+  # only the members of openclaw-users and openclaw-unmapped may use the
+  # application; one binding that matches is enough, the default mode «any»
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf application
+      group: !KeyOf group-users
+      order: 0
+    attrs:
+      enabled: true
+      negate: false
+      timeout: 30
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf application
+      group: !KeyOf group-unmapped
+      order: 1
+    attrs:
+      enabled: true
+      negate: false
+      timeout: 30
+  # the proxy outpost of the stack, which tests/forward-auth.sh starts with the
+  # token Authentik creates for it
+  - model: authentik_outposts.outpost
+    identifiers:
+      name: openclaw-outpost
+    attrs:
+      type: proxy
+      providers:
+        - !KeyOf provider
+      config:
+        authentik_host: http://authentik:9000/
+        authentik_host_browser: http://authentik:9000/
+        authentik_host_insecure: false
+        log_level: info
+        object_naming_template: ak-outpost-%(name)s
+        refresh_interval: minutes=5

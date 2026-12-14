@@ -389,6 +389,15 @@ services:
       OPENCLAW_GATEWAY_URL: http://openclaw-gateway:18789
       OPENCLAW_GATEWAY_TOKEN:
       OPENCLAW_DEVICE_IDENTITY:
+      # sign-in at the gateway in trusted-proxy mode (README, MCP gateway in
+      # trusted-proxy mode): the user name of the MCP gateway, sent in the
+      # same header the gateway reads, and the further headers the gateway
+      # requires, with credential values in the Docker secret file the path
+      # names; an empty user name means sign-in with the token
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_USER:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_USER_HEADER:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_HEADERS_JSON:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_HEADERS_JSON_FILE:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -409,6 +418,8 @@ services:
 networks:
   gateway-sandbox:
   sandbox-dind:
+  # the gateway and the MCP gateway, nothing else: in trusted-proxy mode the
+  # gateway trusts the address of the MCP gateway here
   gateway-mcp-gateway:
   sandbox-mcp-gateway:
   sandbox-mcp-github:

@@ -59,6 +59,10 @@ With alert delivery configured, Grafana and Alertmanager can post notes into the
 
 The operator configures authentication, payloads and network access under [Alerts](#alerts).
 
+### Scheduled jobs
+
+The scheduler of the gateway runs its cron jobs at their time, also when the gateway signs users in through a proxy. An agent turn records the answer of the model, and a command job runs on the gateway and records its exit code and its output; each run stands in the run history of its job. Creating a job needs `operator.admin`, for example through the cron tools of the MCP gateway, such as `openclaw_cron_add`. The image runs the scheduler with the defaults of OpenClaw; `OPENCLAW_CRON_ENABLED` under [Agent and model configuration](#agent-and-model-configuration) and `OPENCLAW_CRON_JSON` under [Schema root sections](#schema-root-sections) change them.
+
 ## Administration
 
 ### Installation
@@ -307,11 +311,11 @@ The Control UI can sign you in at your identity provider, such as Authentik, ins
 | `OPENCLAW_GATEWAY_AUTH_IDENTITY_SCOPES_JSON` | — | More scopes for the sessions of single users, such as `{"alice":["operator.admin"]}`; they create no pairing |
 | `OPENCLAW_GATEWAY_TRUSTED_PROXY_REQUIRED_HEADERS_JSON` | — | Headers that must come beside the user, such as `["x-auth-request-email"]` |
 | `OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_LOOPBACK` | `false` | `true` trusts a proxy on the loopback address of the gateway's own container; every process in that container can then sign in as any user, the agent too where `OPENCLAW_AGENT_SANDBOX_MODE` lets it run there |
-| `OPENCLAW_GATEWAY_PASSWORD` | — | Password of the callers inside the gateway, best the Docker secret `openclaw_gateway_password`: the notes of [Alerts into the Chat](#alerts) and [Subscription Login](#subscription-login-settings) reach the chat with it, and so does `openclaw gateway call --password` in the container. OpenClaw takes it only from the gateway's own loopback address |
+| `OPENCLAW_GATEWAY_PASSWORD` | — | Password of the callers inside the gateway, best the Docker secret `openclaw_gateway_password`: the notes of [Alerts into the Chat](#alerts) and [Subscription Login](#subscription-login-settings) reach the chat with it, and the `openclaw` command in the container signs in with it, such as `docker compose exec openclaw-gateway openclaw devices remove <deviceId>`; without it that command is refused with `unauthorized`. OpenClaw takes it only from the gateway's own loopback address |
 
 With `OPENCLAW_GATEWAY_JSON` unset, the renderer applies these consistency checks in trusted-proxy mode: `OPENCLAW_GATEWAY_TOKEN` and the Docker secret `openclaw_gateway_token` must stay unset; `OPENCLAW_TRUSTED_PROXIES_JSON` must name at least one proxy; and `OPENCLAW_GATEWAY_PASSWORD` is required with `OPENCLAW_ALERT_TOKEN` or `LITELLM_SUBSCRIPTION_LOGIN_URL`. A failed check stops startup and names the relevant setting. Malformed values of the checked settings also stop startup.
 
-A compose file beside `docker-compose.yml` sets this up, with the reverse proxy and the oauth2-proxy configured for Authentik as the [README of mwaeckerlin/reverse-proxy](https://github.com/mwaeckerlin/reverse-proxy#oidc-authentication) describes; here the client id is `openclaw` and the redirect URI `https://openclaw.example.com/oauth2/callback`. The gateway port is not published, and the proxy has a fixed address on a network it shares with the gateway alone:
+A compose file beside `docker-compose.yml` sets this up, with the reverse proxy and the oauth2-proxy configured for Authentik as the [README of mwaeckerlin/reverse-proxy](https://github.com/mwaeckerlin/reverse-proxy#oidc-authentication) describes; here the client id is `openclaw` and the redirect URI `https://openclaw.example.com/oauth2/callback`. The gateway port is not published. The proxy has a fixed address on a network it shares with the gateway alone, and so has the MCP gateway (see [MCP gateway in trusted-proxy mode](#mcp-gateway-in-trusted-proxy-mode)):
 
 ```yaml
 services:
@@ -319,8 +323,8 @@ services:
     ports: !reset []
     environment:
       OPENCLAW_GATEWAY_AUTH_MODE: trusted-proxy
-      OPENCLAW_TRUSTED_PROXIES_JSON: '["172.31.250.10"]'
-      OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON: '["alice"]'
+      OPENCLAW_TRUSTED_PROXIES_JSON: '["172.31.250.10","172.31.250.26"]'
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON: '["alice","openclaw-mcp-gateway"]'
       OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE: "true"
       OPENCLAW_ALLOWED_ORIGINS_JSON: '["https://openclaw.example.com"]'
       OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK: "false"
@@ -329,6 +333,13 @@ services:
       - openclaw_alert_token
     networks:
       - proxy-openclaw
+
+  openclaw-mcp-gateway:
+    environment:
+      OPENCLAW_GATEWAY_TRUSTED_PROXY_USER: openclaw-mcp-gateway
+    networks:
+      gateway-mcp-gateway:
+        ipv4_address: 172.31.250.26
 
   reverse-proxy:
     image: mwaeckerlin/reverse-proxy
@@ -391,11 +402,101 @@ networks:
     ipam:
       config:
         - subnet: 172.31.250.0/28
+          # dynamic addresses come from the first /29; the fixed address .10 lies outside
+          ip_range: 172.31.250.0/29
+  # the gateway and the MCP gateway, nothing else
+  gateway-mcp-gateway:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.250.16/28
+          # dynamic addresses come from the first /29; the fixed address .26 lies outside
+          ip_range: 172.31.250.16/29
 ```
+
+mwaeckerlin/reverse-proxy sends no `x-openclaw-scopes`, and this example requires none, so on the HTTP API every allowed user, and the MCP gateway as well, gets `operator.admin`. [Administrators by group](#administrators-by-group) limits that to the members of a group.
+
+Docker Swarm gives a service no fixed address. There the gateway trusts two subnets: the subnet of the overlay network it shares with the proxy, such as `traefik-<name>`, and a fixed `ipam` subnet of the network of the gateway and the MCP gateway, which only those two join, such as `OPENCLAW_TRUSTED_PROXIES_JSON=["10.254.24.0/24","10.254.64.0/24"]`. Every other container on those two networks can then sign in as any user. OpenClaw refuses a trusted-proxy request whose source is one of the gateway's own interface addresses, so the gateway's own address inside those subnets signs nobody in.
 
 A path the proxy forwards without a sign-in goes to the relay `openclaw-alert-relay` of [Alerts into the Chat](#alerts), never to the gateway port: the gateway opens its websocket on every path, so a sign-in-free path to port 18789 lets anyone reach the websocket handshake of the gateway. The relay forwards the alert route alone and answers every other address with 404. The reverse proxy forwards a base path with everything below it, so the alert route lies below that base: `OPENCLAW_ALERT_PATH=/monitoring/alerts` in `.env` moves it there, for the gateway and for its relay alike. `openclaw.example.com/monitoring off` exempts the base from the sign-in, and the reverse proxy reaches the relay over `gateway-grafana`, the network Grafana and Alertmanager of another stack join to post to `http://openclaw-alert-relay:8080/monitoring/alerts`. The webhooks of [Webhooks](#webhooks) have no relay, so they stay off any sign-in-free path of the gateway's host.
 
-Limitation: OpenClaw accepts no gateway token in trusted-proxy mode, and the MCP gateway of this stack (`openclaw-mcp-gateway`) signs in with `OPENCLAW_GATEWAY_TOKEN`. So the agent loses the `openclaw` commands of the MCP gateway while this mode is on; leave `openclaw-mcp-gateway` out of such a deployment, or keep token mode where the agent needs those commands.
+##### MCP gateway in trusted-proxy mode
+
+OpenClaw accepts no gateway token in trusted-proxy mode, so the MCP gateway of this stack (`openclaw-mcp-gateway` 1.1.10 or later) signs in as a trusted proxy of its own. It sends its user name in the header of `OPENCLAW_GATEWAY_TRUSTED_PROXY_USER_HEADER`, the further headers of its settings, and the address of the agent's MCP call as `X-Forwarded-For`, because OpenClaw requires that the forwarded client address of a request from a trusted proxy resolves to a client that is neither on loopback nor a trusted proxy. The gateway trusts the fixed address of the MCP gateway on `gateway-mcp-gateway`. That network carries the gateway and the MCP gateway alone: a further container on it could take the trusted address while the MCP gateway is down and sign in as any user. Docker hands out its dynamic addresses from the first half of the subnet (`ip_range`), so the gateway never takes the fixed address of the MCP gateway. The [MCP device pairing](#mcp-device-pairing) stays as in token mode.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_USER` | — | User name of the MCP gateway, such as `openclaw-mcp-gateway`, one the identity provider cannot issue, because an account of that name would sign in through the proxy as the MCP gateway. Set, the MCP gateway signs in as trusted proxy and reads no token; it belongs in `OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON` where that list is set. Empty, the MCP gateway signs in with `OPENCLAW_GATEWAY_TOKEN` |
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_HEADERS_JSON` | `{}` | Further headers of the MCP gateway, each header the gateway requires in `OPENCLAW_GATEWAY_TRUSTED_PROXY_REQUIRED_HEADERS_JSON`, such as `{"x-openclaw-scopes":"operator.admin,operator.read"}`; it holds no credential |
+| `OPENCLAW_GATEWAY_TRUSTED_PROXY_HEADERS_JSON_FILE` | — | Path of a Docker secret file in the MCP gateway with further headers whose values are credentials, as a JSON object; the MCP gateway removes their values from its answers to the agent |
+
+`docker-compose.yml` hands `OPENCLAW_GATEWAY_TRUSTED_PROXY_USER_HEADER` to the gateway and to the MCP gateway, so both use the same header.
+
+##### Administrators by group
+
+OpenClaw takes no group header, and its websocket grants no scopes per request: the header `x-openclaw-scopes` on the upgrade request only narrows the scopes of the session (`applyConnectionScopeCap` in upstream `src/gateway/server/ws-connection/connect-admission.ts`, line 9 of `/app/dist/message-handler-BPwNwgiB.mjs` in OpenClaw 2026.12.10). On the HTTP API the same header declares the scopes of the request, and without it every signed-in user gets every operator scope, `operator.admin` included (`resolveTrustedHttpOperatorScopes` in upstream `src/gateway/http-auth-utils.ts`, line 9 of `/app/dist/http-auth-utils-Dm3MNAZp.mjs` in OpenClaw 2026.12.10). Administrators by group therefore need a proxy that sends `x-openclaw-scopes` with the scopes of the user's groups, and these settings of the gateway:
+
+- `OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE_SCOPES_JSON` names every scope a group may get, `operator.admin` included. The header of each request narrows the session and the grant that automatic approval writes for a new device.
+- `OPENCLAW_GATEWAY_TRUSTED_PROXY_REQUIRED_HEADERS_JSON` `["x-openclaw-scopes"]` refuses every request without the header.
+- The MCP gateway sends the header as well, through `OPENCLAW_GATEWAY_TRUSTED_PROXY_HEADERS_JSON`.
+
+Traefik in front of an Authentik outpost sends it: its forward-auth middleware lists the header in `authResponseHeaders`, so Traefik removes it from the browser's request and sets the value of the outpost's answer, and a scope mapping of the Authentik proxy provider adds the header through `ak_proxy.user_attributes.additionalHeaders`. mwaeckerlin/reverse-proxy sends no such header. The proxy provider runs in the mode `forward_single` («Forward auth (single application)») and lists the scope mapping beside its managed mappings. This scope mapping (scope name `ak_proxy`), the one the test runs, sends OpenClaw's default scopes for the members of the group `openclaw-users`, adds `operator.admin` for the group `openclaw-admins` and sends no header for anybody else, whom the gateway then refuses with 401:
+
+```python
+if not ak_is_group_member(request.user, name="openclaw-users"):
+    return {}
+scopes = ["operator.read", "operator.write", "operator.approvals", "operator.questions"]
+if ak_is_group_member(request.user, name="openclaw-admins"):
+    scopes = scopes + ["operator.admin"]
+return {"ak_proxy": {"user_attributes": {"additionalHeaders": {"X-OpenClaw-Scopes": ",".join(scopes)}}}}
+```
+
+As in the Traefik example of Authentik, a router of its own sends the paths of the outpost below `/outpost.goauthentik.io/`, where the sign-in starts and returns, to the outpost:
+
+```yaml
+http:
+  routers:
+    openclaw:
+      rule: Host(`openclaw.example.com`)
+      middlewares: [authentik]
+      service: openclaw-gateway
+    authentik-outpost:
+      rule: Host(`openclaw.example.com`) && PathPrefix(`/outpost.goauthentik.io/`)
+      priority: 100
+      service: authentik-outpost
+  middlewares:
+    authentik:
+      forwardAuth:
+        address: http://authentik-server:9000/outpost.goauthentik.io/auth/traefik
+        trustForwardHeader: false
+        authResponseHeaders:
+          - X-authentik-username
+          - X-authentik-groups
+          - X-OpenClaw-Scopes
+  services:
+    openclaw-gateway:
+      loadBalancer:
+        servers:
+          - url: http://openclaw-gateway:18789
+    authentik-outpost:
+      loadBalancer:
+        servers:
+          - url: http://authentik-server:9000
+```
+
+`tests/forward-auth/` runs this setup with a proxy outpost of its own.
+
+A proxy provider in the mode `forward_single` takes the URL of its application as its external host ([forward auth in the Authentik documentation](https://docs.goauthentik.io/add-secure-apps/providers/proxy/forward_auth/)). Where several providers of one outpost serve the same host, the outpost can answer a request for the gateway with a provider without the scope mapping, which sends no `X-OpenClaw-Scopes`. The gateway requires that header, so it refuses the user with 401 and grants no scope. So either give each provider of the outpost a host of its own, or add the scope mapping to every provider of that outpost.
+
+With Traefik, `OPENCLAW_GATEWAY_TRUSTED_PROXY_USER_HEADER` is `x-authentik-username`.
+
+Trade-off: `openclaw security audit` reports automatic approval with `operator.admin` as critical, because the scopes of every new device then depend on the header of the proxy alone. Automatic approval writes the grant into the record of the device, together with an operator token for that grant. The gateway hands that token to no browser that signs in through the trusted proxy, so the browser holds no credential of its own. Upstream `/app/docs/web/control-ui/connect-and-pair.md` states that supported HTTP routes accept a device token by itself as bearer authentication, so the token in the gateway state carries the full grant. Through the proxy, the header narrows each session to the user's current groups. On another way to the gateway port the header is missing: the sandbox reaches the port over `gateway-sandbox`, and the alert relay over `gateway-alert-relay`, and the gateway refuses both without a credential. A member removed from the administrator group therefore keeps `operator.admin` on that device until `openclaw devices remove <deviceId>` in the gateway container removes it, which needs `OPENCLAW_GATEWAY_PASSWORD`; `openclaw devices list` there names the device ids.
+
+Without such a proxy, `OPENCLAW_GATEWAY_AUTH_IDENTITY_SCOPES_JSON` grants `operator.admin` by user name, and OpenClaw's named operator roles (`gateway.roles`, upstream `/app/docs/gateway/operator-scopes.md`) limit the scopes of each user.
+
+##### Plain HTTP
+
+Automatic approval pairs a browser on plain `http://` as well: browsers attach a device identity on every origin, and the session gets the scopes of its paired device (upstream `/app/docs/gateway/trusted-proxy-auth.md`, «Control UI pairing behavior»).
 
 #### Hindsight memory
 
@@ -415,7 +516,7 @@ Limitation: OpenClaw accepts no gateway token in trusted-proxy mode, and the MCP
 The agent hands every software development task to [OpenCode](https://opencode.ai), the coding agent, which the skill `opencode-delegation` tells it to use. OpenCode runs in two places:
 
 - **In the sandbox**, on the agent's own checkout, with the agent's tools and Docker. OpenCode comes with [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base) and reaches the models of LiteLLM and the Hindsight memory banks through the service `openclaw-opencode-gateway`, an instance of `mwaeckerlin/opencode:gateway`. The gateway holds the keys and adds them on the way, so the sandbox holds none. The agent runs `opencode run "<task>"` in the checkout; this is the default whenever `OPENCODE_GATEWAY_URL` is set.
-- **On the central OpenCode server** of the cluster, [mwaeckerlin/opencode](https://github.com/mwaeckerlin/opencode), in the server's own workspace, which the user follows in its web interface. The command `opencode-delegate "<task>"` sends the task to OpenCode's HTTP API, waits until OpenCode is done, and prints the answer into the conversation, with the session id for a follow-up (`--session <id>`). The agent takes this way when the user wants to follow or take over the work in the browser, or when no gateway is set. `opencode run --attach` reaches the server as well, but in OpenCode 1.18 it prints no answer without a terminal.
+- **On the central OpenCode server** of the cluster, [mwaeckerlin/opencode](https://github.com/mwaeckerlin/opencode), in the server's own workspace, which the user follows in its web interface. The command `opencode-delegate "<task>"` sends the task to OpenCode's HTTP API, waits until OpenCode is done, and prints the answer into the conversation, with the session id for a follow-up (`--session <id>`). It asks the server for its version first: an OpenCode 2 server gets the API below `/api`, an older OpenCode 1 server the API of OpenCode 1, and an error answer to that question, such as HTTP 502 from a proxy while the server restarts, ends the command with its status. With OpenCode 2 the task goes with an id of its own, and the command prints the answer to that message, also when somebody else prompts the same session in the browser just before or after it, and without waiting for the end of that later task. The answer also takes in what the task gets back from a background job while it runs, such as the result of a subagent. A prompt that the browser sends into the running task ends that task's answer for the command, which then prints the newest text before that prompt. A notification that another client queues after the task counts toward the task's answer, and work that a background job hands back after the task has ended is not waited for. The agent takes this way when the user wants to follow or take over the work in the browser, or when no gateway is set. `opencode run --attach` reaches the server as well, but in OpenCode 1.18 it prints no answer without a terminal.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -424,12 +525,12 @@ The agent hands every software development task to [OpenCode](https://opencode.a
 | `OPENCODE_SMALL_MODEL` | *(empty)* | Model name of LiteLLM for small tasks of the OpenCode in the sandbox, such as session titles; set on the sandbox service; empty: OpenCode chooses |
 | `HINDSIGHT_SHARED_BANK` | — | Memory bank shared by all agents, MCP server `hindsight-shared` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
 | `HINDSIGHT_OWN_BANK` | — | Memory bank of this agent, MCP server `hindsight-own` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
-| `OPENCLAW_OPENCODE_URL` | — | URL of the central OpenCode server (`opencode serve`, default port 4096), e.g. `http://opencode:4096`; set on the sandbox service; empty: no delegation |
-| `OPENCLAW_OPENCODE_TIMEOUT` | `7200` | Seconds a delegated task may take before `opencode-delegate` stops waiting; set on the sandbox service |
+| `OPENCLAW_OPENCODE_URL` | — | URL of the central OpenCode server (`opencode serve`, default port 4096), e.g. `http://opencode:4096`, or of the proxy that adds its password; set on the sandbox service; empty: no delegation |
+| `OPENCLAW_OPENCODE_TIMEOUT` | `7200` | Seconds a delegated task may take before `opencode-delegate` stops waiting, a whole number from 1 to 999999999; set on the sandbox service |
 
 The service `openclaw-opencode-gateway` takes `LITELLM_URL` and `HINDSIGHT_URL` (defaults `http://litellm:4000` and `http://hindsight:8888`) and the key files `LITELLM_API_KEY_FILE` and `HINDSIGHT_API_KEY_FILE`, Docker secrets of its own; it shares the network `sandbox-opencode-gateway` with the sandbox and nothing else.
 
-The sandbox reaches the central server directly, so it shares a network with it, and nothing else of the stack needs to. OpenCode's optional password (`OPENCODE_SERVER_PASSWORD` on the server) never belongs into the sandbox, because the agent could read it there. Where the network between sandbox and OpenCode is not closed, put a proxy in front of OpenCode that adds the password as HTTP basic auth (user `opencode`), and point `OPENCLAW_OPENCODE_URL` at the proxy.
+The sandbox reaches the central server directly, so it shares a network with it, and nothing else of the stack needs to. OpenCode's password (`OPENCODE_PASSWORD` or `OPENCODE_SERVER_PASSWORD` on the server) never belongs into the sandbox, because the agent could read it there. OpenCode 1 runs without a password unless one is set. OpenCode 2 always asks for one and generates a new one at every start when none is set. For OpenCode 2, and wherever the network between sandbox and OpenCode is not closed, give the server a fixed password, put a proxy in front of OpenCode that adds it as HTTP basic auth (user `opencode`), and point `OPENCLAW_OPENCODE_URL` at the proxy.
 
 When configured, model lists are discovered dynamically from providers:
 
@@ -601,7 +702,7 @@ With `LITELLM_SUBSCRIPTION_LOGIN_URL`, custom plugin pages default to enabled. T
 
 In `trusted-proxy` mode, use a fixed proxy address on a network shared only with the gateway and remove the gateway's published host port. The user header identifies the signed-in username. Keep Authentik's user-controlled username changes disabled when `OPENCLAW_GATEWAY_TRUSTED_PROXY_ALLOW_USERS_JSON` grants access by that name. An email address can change and does not provide that stable username policy.
 
-An unset allowed-users list admits every authenticated user. `OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE=true` approves a signed-in user's browser automatically. Review its scopes and any per-user administrator scope before enabling it. [OIDC sign-in](#oidc-sign-in) lists the settings and the MCP gateway limitation.
+An unset allowed-users list admits every authenticated user. `OPENCLAW_GATEWAY_TRUSTED_PROXY_DEVICE_AUTO_APPROVE=true` approves a signed-in user's browser automatically. Review its scopes and any per-user administrator scope before enabling it. [OIDC sign-in](#oidc-sign-in) lists the settings, the MCP gateway as trusted proxy on its own network, and administrators by group.
 
 #### Service permissions
 
@@ -632,6 +733,7 @@ npm test
 - The native Subscription login page in Chromium and Firefox, one sign-in notice after a failed subscription model call, authenticated alert delivery without a model call, and refusal of an unauthenticated alert. These tests use LiteLLM, Alertmanager and Grafana.
 - Alert-network access through the relay alone, with probes for the gateway's ports and routes.
 - OIDC sign-in through the reverse proxy, Authentik and oauth2-proxy in Chromium and Firefox; refusal of excluded users and forged user headers through the proxy and from another address.
+- Sign-in through Authentik and Traefik with forward auth to an Authentik outpost in Chromium and Firefox: the Control UI without a token prompt, device pairing over plain http, `operator.admin` for the admin group alone, in the session and in the grant of the device, refusal of forged headers and of a user without a scope header, the MCP gateway's commands as trusted proxy, a scheduled agent turn with qwen3:0.6b on Ollama and a scheduled command job run at their time, the gateway password from the gateway's own loopback alone, and the removal of a paired device with `openclaw devices remove` in the gateway container. The stack needs the image mwaeckerlin/openclaw-mcp-gateway 1.1.11 or later, whose device list shows the scopes of each device token.
 - Gateway and sandbox together with synthetic credentials, checking tool restrictions and the absence of those credentials from the sandbox.
 
 These are test requirements; the current run's journal supplies its results.
@@ -640,7 +742,7 @@ These are test requirements; the current run's journal supplies its results.
 
 The gateway image `mwaeckerlin/openclaw:gateway` builds on the official [`openclaw/openclaw`](https://hub.docker.com/r/openclaw/openclaw) image, which supplies the upstream OpenClaw release. The sandbox image `mwaeckerlin/openclaw:sandbox` builds on [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base), the relay of the alert route `mwaeckerlin/openclaw:alert-relay` on [mwaeckerlin/nginx](https://github.com/mwaeckerlin/nginx).
 
-GitHub Actions ([.github/workflows/docker.yml](.github/workflows/docker.yml)) builds the three images for amd64 and arm64 on every push to `master`, and in its hourly check when a parent image or a download changed or the image is a week old, runs `npm test`, and publishes them on Docker Hub with the reusable workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch). Besides `gateway`, `sandbox` and `alert-relay`, each image carries the tags `<tag>-YYYYMMDD`, `<tag>-<version>` and `<tag>-<version>-YYYYMMDD`, the version taken from `package.json`. `npm run deploy` pushes the locally built images.
+GitHub Actions ([.github/workflows/docker.yml](.github/workflows/docker.yml)) builds the three images for amd64 and arm64 on every push to `master`, and in its hourly check when a parent image or a download changed or the image is a week old, pushes them, runs the test groups of `npm test` on the pushed images in nine ranges (`npm run test:range:contracts`, `test:range:image`, `test:range:tools`, `test:range:opencode`, `test:range:e2e`, `test:range:migration-2026.6.9`, `test:range:migration-2026.9.6`, `test:range:forward-auth-chromium` and `test:range:forward-auth-firefox`), one job each per architecture, and publishes them on Docker Hub with the reusable workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch). Besides `gateway`, `sandbox` and `alert-relay`, each image carries the tags `<tag>-YYYYMMDD`, `<tag>-<version>` and `<tag>-<version>-YYYYMMDD`, the version taken from `package.json`. `npm run deploy` pushes the locally built images.
 
 ## Internals
 

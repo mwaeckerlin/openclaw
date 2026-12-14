@@ -10,6 +10,7 @@
 #   - `npm run deploy` pushes every image the compose file builds, and the
 #     workflow calls the shared build
 #   - every published port names its bind address, 127.0.0.1 by default
+#   - every test stack without internet access switches DuckDuckGo off
 #
 # Usage: tests/compose-contract.sh
 
@@ -163,6 +164,23 @@ if [[ -n "$(printf 'services:\n  x:\n    ports:\n      - 8080:8080\n' | _ports |
 else
     _fail "selftest_open_port_detected" "an entry without a bind address was not found"
 fi
+
+# every test stack of its own with a gateway, and every runner that starts the
+# gateway without a network, has no internet access: there the doctor cannot
+# install DuckDuckGo from npm and waits for three attempts on each start, so
+# each of them switches the plugin off
+for stack in tests/*/docker-compose.yml tests/gateway-image.sh tests/state-migration.sh; do
+    case "${stack}" in
+        *.yml) grep -q -E '^  openclaw-gateway:' "${stack}" || continue; setting='OPENCLAW_DUCKDUCKGO_ENABLED: "false"' ;;
+        *) setting='OPENCLAW_DUCKDUCKGO_ENABLED=false' ;;
+    esac
+    name="offline_stack_${stack//\//_}_switches_duckduckgo_off"
+    if grep -q -F "${setting}" "${stack}"; then
+        _pass "${name}"
+    else
+        _fail "${name}" "${stack} does not set ${setting}"
+    fi
+done
 
 echo ""
 echo "==> Compose contract results: ${PASS} passed, ${FAIL} failed"

@@ -27,6 +27,32 @@ SOURCE="${1:-the gateway of this checkout}"
 # the tag of this run, built from this checkout or from the argument
 IMAGE="${OPENCLAW_E2E_GATEWAY_IMAGE}"
 FORMER_RELEASES=(alpine/openclaw:2026.6.9 openclaw/openclaw:2026.9.6)
+# OPENCLAW_E2E_MIGRATION_RELEASES names former releases by their version,
+# such as 2026.9.6, for a range of the pipeline (package.json); without it
+# every former release runs
+if [[ -n "${OPENCLAW_E2E_MIGRATION_RELEASES:-}" ]]; then
+    SELECTED_RELEASES=()
+    for wanted in ${OPENCLAW_E2E_MIGRATION_RELEASES//,/ }; do
+        match=""
+        for former in "${FORMER_RELEASES[@]}"; do
+            [[ "${former##*:}" == "${wanted}" ]] && match="${former}"
+        done
+        if [[ -z "${match}" ]]; then
+            echo "OPENCLAW_E2E_MIGRATION_RELEASES names ${wanted}, which is none of the former releases ${FORMER_RELEASES[*]}" >&2
+            exit 2
+        fi
+        if [[ " ${SELECTED_RELEASES[*]} " == *" ${match} "* ]]; then
+            echo "OPENCLAW_E2E_MIGRATION_RELEASES names ${wanted} twice; each former release runs once" >&2
+            exit 2
+        fi
+        SELECTED_RELEASES+=("${match}")
+    done
+    if [[ ${#SELECTED_RELEASES[@]} -eq 0 ]]; then
+        echo "OPENCLAW_E2E_MIGRATION_RELEASES is '${OPENCLAW_E2E_MIGRATION_RELEASES}' and names no former release" >&2
+        exit 2
+    fi
+    FORMER_RELEASES=("${SELECTED_RELEASES[@]}")
+fi
 PREFIX="${COMPOSE_PROJECT_NAME}"
 NETWORK="${PREFIX}-network"
 STUB="${PREFIX}-stub"
@@ -40,9 +66,12 @@ _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 stack_down || exit 1
 stack_trap stack_cleanup
 
+# the gateway of this runner has no network, so the doctor cannot install
+# DuckDuckGo from npm and would wait for three attempts on each start
 BASE_ENV=(
     -e OPENCLAW_GATEWAY_TOKEN=test-token
     -e "OPENCLAW_SANDBOX_SSH_PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----"
+    -e OPENCLAW_DUCKDUCKGO_ENABLED=false
 )
 
 # wait_healthy: <container> — until the gateway answers /healthz or stops;
@@ -60,7 +89,7 @@ wait_healthy() {
     return 1
 }
 
-echo "==> State migration contract: ${SOURCE}"
+echo "==> State migration contract: ${SOURCE}, from ${FORMER_RELEASES[*]}"
 
 if [[ $# -gt 0 ]] && ! docker image inspect "$1" >/dev/null 2>&1; then
     _fail "image_present" "$1 is not built — run npm run build first"

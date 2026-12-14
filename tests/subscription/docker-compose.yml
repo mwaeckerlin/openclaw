@@ -32,6 +32,14 @@ services:
       # connection by the configured origin and never by the Host header
       OPENCLAW_ALLOWED_ORIGINS_JSON: '["http://127.0.0.1:18789"]'
       OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK: "false"
+      # every network of the stack is internal, so the doctor cannot install
+      # DuckDuckGo from npm and would wait for three attempts on each start
+      OPENCLAW_DUCKDUCKGO_ENABLED: "false"
+    # the health check of the image every 2s while the gateway starts, so the
+    # runner sees it healthy within seconds of its readiness
+    healthcheck:
+      start_period: 600s
+      start_interval: 2s
     secrets:
       - openclaw_gateway_token
       - openclaw_alert_token

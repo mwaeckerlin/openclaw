@@ -54,6 +54,7 @@ const CONFIGURATIONS = [
   ["tests/opencode-local.yml"],
   ["tests/mcp-servers.yml"],
   ["tests/oidc/docker-compose.yml"],
+  ["tests/forward-auth/docker-compose.yml"],
   ["tests/subscription/docker-compose.yml"],
 ];
 

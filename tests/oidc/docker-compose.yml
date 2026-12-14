@@ -15,7 +15,10 @@ x-labels: &labels
 
 x-authentik: &authentik
   labels: *labels
-  build: authentik
+  build:
+    context: authentik
+    args:
+      AUTHENTIK_VERSION: ${OPENCLAW_E2E_AUTHENTIK_VERSION:?run the stack through tests/oidc.sh}
   user: "1000:1000"
   environment:
     AUTHENTIK_SECRET_KEY: file:///run/secrets/authentik_secret_key
@@ -28,6 +31,9 @@ x-authentik: &authentik
     # akadmin with a password ends the initial setup, so the start page of
     # Authentik is its sign-in
     AUTHENTIK_BOOTSTRAP_PASSWORD: ${OPENCLAW_E2E_AUTHENTIK_ADMIN_PASSWORD}
+    # an instance the bootstrap password has set up refuses to start without
+    # its base URL, the address the browser and oauth2-proxy reach it at
+    AUTHENTIK_WEB__BASE_URL: http://authentik:9000
     OC_OIDC_CLIENT_SECRET: ${OPENCLAW_E2E_OIDC_CLIENT_SECRET}
     OC_USER_PASSWORD: ${OPENCLAW_E2E_USER_PASSWORD}
   secrets:
@@ -158,6 +164,14 @@ services:
       OPENCLAW_ALLOWED_ORIGINS_JSON: '["http://openclaw:8080"]'
       OPENCLAW_CONTROL_UI_ALLOW_HOST_HEADER_ORIGIN_FALLBACK: "false"
       OPENCLAW_ALERT_PATH: /monitoring/alerts
+      # every network of the stack is internal, so the doctor cannot install
+      # DuckDuckGo from npm and would wait for three attempts on each start
+      OPENCLAW_DUCKDUCKGO_ENABLED: "false"
+    # the health check of the image every 2s while the gateway starts, so the
+    # runner sees it healthy within seconds of its readiness
+    healthcheck:
+      start_period: 600s
+      start_interval: 2s
     secrets:
       - openclaw_gateway_password
       - openclaw_alert_token

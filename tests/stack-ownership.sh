@@ -11,9 +11,39 @@
 # answers single commands by rules; nothing is started. The negative cases run
 # on copies in a temporary directory.
 #
-# Usage: tests/stack-ownership.sh
+# Usage: tests/stack-ownership.sh [--sections <section>[,<section>...]]
+#        tests/stack-ownership.sh --list
+# Without --sections it runs every section of --list; the pipeline runs the
+# sections in two parts, test:ownership:1 and test:ownership:2 of package.json.
 
 set -uo pipefail
+SECTIONS=(stack images interruptions env containers observations frames producers)
+SELECTED=" ${SECTIONS[*]} "
+case "${1:-}" in
+    "") ;;
+    --list) printf '%s\n' "${SECTIONS[@]}"; exit 0 ;;
+    --sections)
+        SELECTED=" "
+        IFS=, read -r -a wanted <<< "${2:-}"
+        for section in "${wanted[@]}"; do
+            if [[ " ${SECTIONS[*]} " != *" ${section} "* || "${SELECTED}" == *" ${section} "* ]]; then
+                echo "--sections names «${section}», which is no section or stands twice; the sections are: ${SECTIONS[*]}" >&2
+                exit 2
+            fi
+            SELECTED+="${section} "
+        done
+        if [[ "${SELECTED}" == " " || $# -ne 2 ]]; then
+            echo "usage: tests/stack-ownership.sh [--sections <section>[,<section>...]] | --list" >&2
+            exit 2
+        fi ;;
+    *) echo "usage: tests/stack-ownership.sh [--sections <section>[,<section>...]] | --list" >&2; exit 2 ;;
+esac
+# _section <name>: the section is selected; its start is printed with the
+# seconds since the start, which the parts of the pipeline are sized by
+_section() {
+    [[ "${SELECTED}" == *" $1 "* ]] || return 1
+    echo "==> section $1 after ${SECONDS}s"
+}
 ROOT="$(dirname "$(dirname "$(realpath "$0")")")"
 OWNER="$(printf '%s' "${ROOT}" | sha256sum | cut -c1-8)"
 STACK=openclaw-opencode-local
@@ -22,6 +52,7 @@ STACK=openclaw-opencode-local
 declare -A STACKS=(
     [opencode-local.sh]=openclaw-opencode-local
     [oidc.sh]=openclaw-oidc-e2e
+    [forward-auth.sh]=openclaw-forward-auth-e2e
     [mcp-servers.sh]=openclaw-mcp-servers-test
     [subscription.sh]=openclaw-subscription-e2e
     [alert-network.sh]=openclaw-alert-network-test
@@ -32,7 +63,7 @@ declare -A STACKS=(
     [hindsight-banks.sh]=openclaw-hindsight-banks-test
     [opencode-delegation.sh]=openclaw-opencode-delegation
 )
-COMPOSE_RUNNERS=(opencode-local.sh oidc.sh mcp-servers.sh subscription.sh alert-network.sh stack-security.sh)
+COMPOSE_RUNNERS=(opencode-local.sh oidc.sh forward-auth.sh mcp-servers.sh subscription.sh alert-network.sh stack-security.sh)
 PLAIN_RUNNERS=(gateway-image.sh state-migration.sh sandbox-image.sh hindsight-banks.sh opencode-delegation.sh)
 
 PASS=0
@@ -166,6 +197,10 @@ if [[ "$1" == compose ]]; then
             done
         fi
     fi
+    # the version tests/forward-auth.sh reads from the MCP gateway image before the start
+    [[ " $* " == *" run "*"--entrypoint /usr/bin/node openclaw-mcp-gateway "* ]] && echo "${FAKE_MCP_VERSION:-1.1.11}"
+    # the token of the Authentik outpost tests/forward-auth.sh reads from the worker
+    [[ " $* " == *" exec "*" authentik-worker ak shell "* ]] && echo "OUTPOST_TOKEN=fake-outpost-token"
     exit 0
 fi
 case "$1" in
@@ -250,6 +285,10 @@ case "$1" in
         if [[ "$1" == run && -n "${FAKE_RUN_SLEEP:-}" ]]; then
             sleep "${FAKE_RUN_SLEEP}" 9>&-
         fi
+        # the probe of tests/opencode-delegation.sh for its stalled server ends
+        # with curl exit 28 at once, so the runner does not wait for 30 probes
+        # of a second each in every case
+        [[ " $* " == *" --entrypoint curl "*" -m 1 "*"-stalled:4096/ "* ]] && exit 28
         # create and run -d print the id of the container they created; FAKE_CREATE
         # and FAKE_RUN_DETACHED make them fail, fail after a plausible id, or print no id
         if [[ "$1" == create || " $* " == *" -d "* ]]; then
@@ -307,6 +346,14 @@ FAKE_WORK="$(realpath "${WORK}")"
 export FAKE_WORK
 # the frames and records tests/subscription.sh writes, kept out of the checkout
 export SCREENSHOT_DIR="${WORK}/screenshots"
+# the newest Authentik release the runners of tests/oidc.sh and
+# tests/forward-auth.sh read, from a file instead of GitHub
+printf '{"tag_name":"version/2026.11.0"}' > "${WORK}/authentik-release.json"
+export OPENCLAW_E2E_AUTHENTIK_RELEASES_URL="file://${FAKE_WORK}/authentik-release.json"
+# the runners build the product from the checkout, also when this contract
+# runs in a range of tests/test-range.sh, which takes the published images;
+# the cases of that setting set it themselves
+unset OPENCLAW_E2E_PUBLISHED_IMAGES
 
 # a command of the fake log that changes a stack or starts something
 CHANGES='^(rm|run|create|build|exec|start|restart|cp|tag) |^(network|volume|image) (rm|create) |^compose .* (down|up|build|run|exec)( |$)'
@@ -325,8 +372,62 @@ _helper() {
     STATUS=$?
 }
 
-echo "==> Ownership contract: tests/stack.sh and the runners of tests/"
+# _runner <runner> [<env>...]: the real runner under the fake docker, with the
+# environment given and the arguments of RUNNER_ARGS
+RUNNER_ARGS=()
+_runner() {
+    local runner="$1"
+    shift
+    : > "${FAKE_DOCKER_LOG}"
+    OUTPUT=$(env "$@" bash "${RUNNER_ROOT:-${ROOT}}/tests/${runner}" ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} 2>&1)
+    STATUS=$?
+}
 
+# _images: a fresh image store of the fake docker in which the shared tags
+# mwaeckerlin/openclaw:* hold the images another checkout built in between
+_images() {
+    rm -rf "${WORK}/images"
+    mkdir "${WORK}/images"
+    for tag in gateway sandbox alert-relay; do echo "another-checkout" > "${WORK}/images/mwaeckerlin%openclaw:${tag}"; done
+    : > "${FAKE_DOCKER_LOG}.used"
+}
+# _private_left <project>: a private tag of the project is still in the image store
+_private_left() { compgen -G "${WORK}/images/$1:*" > /dev/null; }
+_is_compose() { [[ " ${COMPOSE_RUNNERS[*]} " == *" $1 "* ]]; }
+PRIVATE_BUILD="^compose --env-file /dev/null --project-directory ${ROOT} -f ${ROOT}/docker-compose.yml -f ${ROOT}/tests/private-image.yml build --quiet "
+
+# _rule <regex> <status> <output>: one rule of the fake docker, see FAKE_RULES
+_rule() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "${WORK}/rules"; }
+# _has_line <text>: OUTPUT holds a line that is the text, or the text followed
+# by a colon and the detail of a failure
+_has_line() {
+    local line
+    while IFS= read -r line; do
+        [[ "${line}" == "$1" || "${line}" == "$1:"* || ( "$1" == *": "* && "${line}" == "$1"* ) ]] && return 0
+    done <<< "${OUTPUT}"
+    return 1
+}
+# _observe <case> <runner> <expected line> <unexpected text or empty> [<env>…]:
+# the runner under the rules written before; the case passes when its output
+# holds the expected line and not the unexpected text
+_observe() {
+    local case="$1" runner="$2" expected="$3" unexpected="$4"
+    _runner "${runner}" FAKE_RULES="${WORK}/rules" "${@:5}"
+    if _has_line "${expected}" && { [[ -z "${unexpected}" ]] || ! grep -q -F -- "${unexpected}" <<< "${OUTPUT}"; }; then
+        _pass "${case}"
+    else
+        _fail "${case}" "expected «${expected}»${unexpected:+ without «${unexpected}»}: $(grep -E '^  (PASS|FAIL)  ' <<< "${OUTPUT}" | tr '\n' ' ')"
+    fi
+    : > "${WORK}/rules"
+}
+HEALTH='^inspect --format \{\{\.State\.Health\.Status\}\}'
+# _ends <verdict>: the verb of a case name, passes or fails
+_ends() { if [[ "$1" == PASS ]]; then echo passes; else echo fails; fi; }
+: > "${WORK}/rules"
+
+echo "==> Ownership contract: tests/stack.sh and the runners of tests/, sections:${SELECTED% }"
+
+if _section stack; then
 # the own stack, and a successfully listed empty one, are removed under the project of the checkout
 for listing in own empty; do
     FAKE_PS="${listing}" _helper 'COMPOSE=(docker compose -f x.yml); stack_down'
@@ -457,17 +558,6 @@ if [[ ${STATUS} -ne 0 ]]; then _pass "green_run_turns_red_when_the_image_removal
 _finish "${ROOT}" 3 fail fail
 if [[ ${STATUS} -eq 3 ]]; then _pass "red_run_keeps_its_status_when_the_cleanup_fails"; else _fail "red_run_keeps_its_status_when_the_cleanup_fails" "exit ${STATUS}: ${OUTPUT}"; fi
 
-# _runner <runner> [<env>...]: the real runner under the fake docker, with the
-# environment given and the arguments of RUNNER_ARGS
-RUNNER_ARGS=()
-_runner() {
-    local runner="$1"
-    shift
-    : > "${FAKE_DOCKER_LOG}"
-    OUTPUT=$(env "$@" bash "${RUNNER_ROOT:-${ROOT}}/tests/${runner}" ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} 2>&1)
-    STATUS=$?
-}
-
 for runner in "${COMPOSE_RUNNERS[@]}" "${PLAIN_RUNNERS[@]}"; do
     name="${runner%.sh}"
     project="${STACKS[${runner}]}-${OWNER}"
@@ -525,6 +615,52 @@ for runner in "${COMPOSE_RUNNERS[@]}" "${PLAIN_RUNNERS[@]}"; do
         _fail "${name}_changes_nothing_while_the_lock_is_held" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
     fi
 done
+
+# an MCP gateway image older than 1.1.11 stops the forward-auth runner before the
+# start, with the version named, and the cleanup still runs
+_runner forward-auth.sh FAKE_MCP_VERSION=1.1.10
+if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"«1.1.10»"* ]] && ! grep -q -E '^compose .* up ' "${FAKE_DOCKER_LOG}" \
+    && grep -q -E "^compose .* down .*\[project=${STACKS[forward-auth.sh]}-${OWNER}\]" <<< "$(_after_start '^compose .* run .*--entrypoint /usr/bin/node openclaw-mcp-gateway ')"; then
+    _pass "forward-auth_stops_before_the_start_on_an_mcp_gateway_older_than_1.1.11"
+else
+    _fail "forward-auth_stops_before_the_start_on_an_mcp_gateway_older_than_1.1.11" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+
+# a newest Authentik release that cannot be read stops the runners of the two
+# Authentik stacks before they change or build anything, with the address named
+for runner in oidc.sh forward-auth.sh; do
+    _runner "${runner}" "OPENCLAW_E2E_AUTHENTIK_RELEASES_URL=file://${FAKE_WORK}/no-release.json"
+    if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"could not be read from file://${FAKE_WORK}/no-release.json"* ]] \
+        && ! _changed; then
+        _pass "${runner%.sh}_stops_when_the_newest_authentik_release_cannot_be_read"
+    else
+        _fail "${runner%.sh}_stops_when_the_newest_authentik_release_cannot_be_read" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+    fi
+done
+
+# the ranges of the pipeline select a former release of the migration test and
+# a browser engine of the forward-auth test; a selection runs only what it
+# names, and one that names nothing known stops the runner before it changes
+# anything
+_runner state-migration.sh OPENCLAW_E2E_MIGRATION_RELEASES=2026.9.6
+if grep -q -F "openclaw/openclaw:2026.9.6" "${FAKE_DOCKER_LOG}" && ! grep -q -F "alpine/openclaw:2026.6.9" "${FAKE_DOCKER_LOG}"; then
+    _pass "migration_runs_only_the_selected_former_release"
+else
+    _fail "migration_runs_only_the_selected_former_release" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+while IFS='|' read -r name runner setting expected; do
+    _runner "${runner}" "${setting}" < /dev/null
+    if [[ ${STATUS} -eq 2 && "${OUTPUT}" == *"${expected}"* ]] && ! _changed; then
+        _pass "${name}"
+    else
+        _fail "${name}" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+    fi
+done << 'SELECTIONS'
+migration_stops_on_an_unknown_former_release|state-migration.sh|OPENCLAW_E2E_MIGRATION_RELEASES=2026.1.1|names 2026.1.1, which is none of the former releases
+migration_stops_on_a_selection_without_a_release|state-migration.sh|OPENCLAW_E2E_MIGRATION_RELEASES=,|names no former release
+migration_stops_on_a_release_named_twice|state-migration.sh|OPENCLAW_E2E_MIGRATION_RELEASES=2026.9.6,2026.9.6|names 2026.9.6 twice
+forward-auth_stops_on_an_unknown_browser_engine|forward-auth.sh|OPENCLAW_E2E_ENGINES=webkit|OPENCLAW_E2E_ENGINES is 'webkit'
+SELECTIONS
 
 # the variables the compose files require are defined before the first compose
 # call, with none of them in the environment of the runner; the fake compose
@@ -631,20 +767,37 @@ if [[ "${CARELESS}" != "$(<"${ROOT}/tests/stack-security.sh")" ]]; then
 else
     _fail "mutant_of_the_start_check_was_built" "the start of tests/stack-security.sh has another form"
 fi
+fi
 
 # ---- the images a runner tests: built from this checkout under private tags ----
-# _images: a fresh image store of the fake docker in which the shared tags
-# mwaeckerlin/openclaw:* hold the images another checkout built in between
-_images() {
-    rm -rf "${WORK}/images"
-    mkdir "${WORK}/images"
-    for tag in gateway sandbox alert-relay; do echo "another-checkout" > "${WORK}/images/mwaeckerlin%openclaw:${tag}"; done
-    : > "${FAKE_DOCKER_LOG}.used"
-}
-# _private_left <project>: a private tag of the project is still in the image store
-_private_left() { compgen -G "${WORK}/images/$1:*" > /dev/null; }
-_is_compose() { [[ " ${COMPOSE_RUNNERS[*]} " == *" $1 "* ]]; }
-PRIVATE_BUILD="^compose --env-file /dev/null --project-directory ${ROOT} -f ${ROOT}/docker-compose.yml -f ${ROOT}/tests/private-image.yml build --quiet "
+if _section images; then
+# OPENCLAW_E2E_PUBLISHED_IMAGES=true: a runner builds nothing from the checkout
+# and takes the image docker-compose.yml names under its private tag; that
+# image missing on the machine, or another value, stops it before it builds
+SANDBOX_PROJECT="${STACKS[sandbox-image.sh]}-${OWNER}"
+_images
+_runner sandbox-image.sh FAKE_IMAGES="${WORK}/images" OPENCLAW_E2E_PUBLISHED_IMAGES=true
+if grep -q -E '^image inspect mwaeckerlin/openclaw:sandbox( |$)' "${FAKE_DOCKER_LOG}" \
+    && grep -q -E "^build .*--tag ${SANDBOX_PROJECT}:sandbox " "${FAKE_DOCKER_LOG}" \
+    && ! grep -q -E '^compose .* build' "${FAKE_DOCKER_LOG}"; then
+    _pass "published_images_are_taken_without_a_build"
+else
+    _fail "published_images_are_taken_without_a_build" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+_images
+rm -f "${WORK}/images/mwaeckerlin%openclaw:sandbox"
+_runner sandbox-image.sh FAKE_IMAGES="${WORK}/images" OPENCLAW_E2E_PUBLISHED_IMAGES=true
+if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"mwaeckerlin/openclaw:sandbox is not on this machine"* ]] && ! grep -q -E '^(build|compose .* build) ' "${FAKE_DOCKER_LOG}"; then
+    _pass "missing_published_image_stops_the_runner"
+else
+    _fail "missing_published_image_stops_the_runner" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+_runner sandbox-image.sh OPENCLAW_E2E_PUBLISHED_IMAGES=maybe
+if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"OPENCLAW_E2E_PUBLISHED_IMAGES is 'maybe'"* ]] && ! grep -q -E '^(build|compose .* build) ' "${FAKE_DOCKER_LOG}"; then
+    _pass "invalid_published_images_setting_stops_the_runner"
+else
+    _fail "invalid_published_images_setting_stops_the_runner" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
 
 # every runner builds the product of this checkout under its private tags and
 # tests only those, while the shared tags hold the images of another checkout;
@@ -685,8 +838,10 @@ for runner in "${PLAIN_RUNNERS[@]}"; do
         _fail "${name}_tests_an_explicit_image_argument_as_given" "used: ${USED:-nothing}; images left: $(ls "${WORK}/images"); ${OUTPUT: -300}"
     fi
 done
+fi
 
 # ---- interruptions: the traps of stack_trap through the real runners ----
+if _section interruptions; then
 # _interrupt <signal> <seconds> <runner> [<env>...]: the real runner, ended
 # with the signal after the seconds; the image store is fresh
 _interrupt() {
@@ -750,6 +905,20 @@ for runner in "${PLAIN_RUNNERS[@]}"; do
         _fail "${name}_failed_private_tag_removal_after_a_signal_keeps_143" "exit ${STATUS}: ${OUTPUT: -300}"
     fi
 done
+
+# a TERM right after stack_run started its child, before STACK_CHILD names it:
+# the runner ends with 143 only after that child has ended, so the cleanup
+# finds what the child wrote, such as the private tag of a build. timeout
+# sends TERM to its whole process group, which ends the foreground sleep at
+# once, while the child ignores it
+CHILD_MARK="${WORK}/child-ended"
+OUTPUT=$(timeout --preserve-status --signal=TERM 2 bash -c 'source "$1/tests/stack.sh"; stack_trap true; ( trap "" TERM; sleep 3; : > "$2" ) > /dev/null 2>&1 & sleep 5' _ "${ROOT}" "${CHILD_MARK}" 2>&1)
+STATUS=$?
+if [[ ${STATUS} -eq 143 && -e "${CHILD_MARK}" ]]; then
+    _pass "term_before_the_child_is_named_waits_for_the_child"
+else
+    _fail "term_before_the_child_is_named_waits_for_the_child" "exit ${STATUS}, child ended before the runner: $([[ -e "${CHILD_MARK}" ]] && echo yes || echo no): ${OUTPUT: -300}"
+fi
 
 # the lock of the stack stays held until the cleanup after a signal has ended
 LOCKFILE="${E2E_LOCK_DIR}/e2e-${STACKS[gateway-image.sh]}.lock"
@@ -849,8 +1018,10 @@ if [[ "${TRAPLESS}" != "$(<"${ROOT}/tests/stack.sh")" ]]; then
 else
     _fail "mutant_of_the_signal_traps_was_built" "stack_trap has another form"
 fi
+fi
 
 # ---- the .env of the checkout: no compose call of a runner reads it ----
+if _section env; then
 # _env_check <copy>: a copy of the runners with a synthetic .env at its root
 # whose marker must reach no compose call; the private build of
 # tests/gateway-image.sh and the compose calls of tests/stack-security.sh,
@@ -887,8 +1058,10 @@ if [[ "${ENVREAD}" != "$(<"${ROOT}/tests/stack.sh")" ]]; then
 else
     _fail "mutant_of_the_empty_env_file_was_built" "stack_private_build has another form"
 fi
+fi
 
 # ---- containers: created, checked by their id, never taken by their name ----
+if _section containers; then
 # a create that fails, also one that printed a plausible id, copies nothing
 # into and starts nothing of the name it asked for; the create that succeeded
 # is used by its id
@@ -935,37 +1108,10 @@ if grep -q -E '^run --rm .* --entrypoint curl ' "${FAKE_DOCKER_LOG}" && grep -q 
 else
     _fail "opencode-delegation_uses_the_started_server_by_its_id" "$(grep -E '^(run|logs) ' "${FAKE_DOCKER_LOG}")"
 fi
+fi
 
 # ---- observations: a result counts only from a producer that succeeded ----
-# _rule <regex> <status> <output>: one rule of the fake docker, see FAKE_RULES
-_rule() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "${WORK}/rules"; }
-# _has_line <text>: OUTPUT holds a line that is the text, or the text followed
-# by a colon and the detail of a failure
-_has_line() {
-    local line
-    while IFS= read -r line; do
-        [[ "${line}" == "$1" || "${line}" == "$1:"* || ( "$1" == *": "* && "${line}" == "$1"* ) ]] && return 0
-    done <<< "${OUTPUT}"
-    return 1
-}
-# _observe <case> <runner> <expected line> <unexpected text or empty> [<env>…]:
-# the runner under the rules written before; the case passes when its output
-# holds the expected line and not the unexpected text
-_observe() {
-    local case="$1" runner="$2" expected="$3" unexpected="$4"
-    _runner "${runner}" FAKE_RULES="${WORK}/rules" "${@:5}"
-    if _has_line "${expected}" && { [[ -z "${unexpected}" ]] || ! grep -q -F -- "${unexpected}" <<< "${OUTPUT}"; }; then
-        _pass "${case}"
-    else
-        _fail "${case}" "expected «${expected}»${unexpected:+ without «${unexpected}»}: $(grep -E '^  (PASS|FAIL)  ' <<< "${OUTPUT}" | tr '\n' ' ')"
-    fi
-    : > "${WORK}/rules"
-}
-HEALTH='^inspect --format \{\{\.State\.Health\.Status\}\}'
-# _ends <verdict>: the verb of a case name, passes or fails
-_ends() { if [[ "$1" == PASS ]]; then echo passes; else echo fails; fi; }
-: > "${WORK}/rules"
-
+if _section observations; then
 # gateway-image: the skills, the plugin, the stored configuration and the log of the healthy gateway
 for status in 125 0; do
     verdict=FAIL; [[ ${status} -eq 0 ]] && verdict=PASS
@@ -1093,8 +1239,10 @@ for status in 1 0; do
     _rule '^exec [^ ]+ sh -c cat' "${status}" '${OPENCLAW_GATEWAY_TOKEN}'
     _observe "migration_config_read_ending_with_${status}_and_the_placeholder_$(_ends "${verdict}")" state-migration.sh "  ${verdict}  no_token_after_migration_of_2026.6.9" ""
 done
+fi
 
 # ---- the frames of the README: tests/subscription.sh after a green browser suite ----
+if _section frames; then
 FRAME_NAMES=(openclaw-subscription-login-desktop openclaw-subscription-login-phone
     openclaw-failed-subscription-notice-desktop openclaw-failed-subscription-notice-phone)
 BROWSER_ID=$(printf '%064d' 1)
@@ -1285,8 +1433,10 @@ for entry in "viewport_with_a_colon:--viewport 400:800" "viewport_of_width_zero:
         _fail "provenance_${entry%%:*}_is_refused" "exit ${RESULT}: $(cat "${FRAME}" 2>&1)"
     fi
 done
+fi
 
 # ---- more producers whose output counts only after they ended with 0 ----
+if _section producers; then
 # gateway-image: the layers of the official base and of the gateway image
 for entry in "base:1:0:FAIL" "image:0:1:FAIL" "both:0:0:PASS"; do
     IFS=: read -r label base_status image_status verdict <<< "${entry}"
@@ -1364,13 +1514,20 @@ for status in 1 0; do
     verdict=FAIL; [[ ${status} -eq 0 ]] && verdict=PASS
     _rule '--entrypoint opencode [^ ]+ --version$' "${status}" '1.2.3'
     _observe "delegation_version_ending_with_${status}_$(_ends "${verdict}")" opencode-delegation.sh "  ${verdict}  sandbox_has_opencode_client" ""
-    _rule 'OPENCLAW_OPENCODE_URL=http://[^ ]+-server:4096 ' "${status}" 'pong\nOpenCode session: ses_probe'
+    _rule 'OPENCLAW_OPENCODE_URL=http://[^ ]+-front:4096 ' "${status}" 'pong\nOpenCode session: ses_probe'
     _rule '^logs [0-9a-f]{64}$' 0 'Reply again with exactly: pong'
     _observe "delegation_answer_ending_with_${status}_$(_ends "${verdict}")" opencode-delegation.sh "  ${verdict}  task_delegated_and_answered" ""
-    _rule 'OPENCLAW_OPENCODE_URL=http://[^ ]+-locked:4096 ' 5 'the OpenCode server answered HTTP 401'
+    _rule 'OPENCLAW_OPENCODE_URL=http://[^ ]+-production:4096 ' "${status}" 'pong\nOpenCode session: ses_probe'
+    _observe "delegation_to_the_production_server_ending_with_${status}_$(_ends "${verdict}")" opencode-delegation.sh "  ${verdict}  production_server_answers_the_delegation" ""
+    _rule 'OPENCLAW_OPENCODE_URL=http://[^ ]+-locked:4096 ' 5 'OpenCode answered HTTP 401 on GET /api/info; the server asks for a password, so OPENCLAW_OPENCODE_URL must name a proxy that adds it'
     _rule '--entrypoint curl .* -u opencode:' "${status}" 200
     _observe "delegation_client_with_password_ending_with_${status}_$(_ends "${verdict}")" opencode-delegation.sh "  ${verdict}  password_server_refuses_sandbox" ""
 done
+# OpenCode 2 prints its version as `opencode v2.5.1`, OpenCode 1 the bare number
+_rule '--entrypoint opencode [^ ]+ --version$' 0 'opencode v2.5.1'
+_observe "delegation_version_of_opencode_2_passes" opencode-delegation.sh "  PASS  sandbox_has_opencode_client" ""
+_rule '--entrypoint opencode [^ ]+ --version$' 0 'opencode: not found'
+_observe "delegation_version_without_a_number_fails" opencode-delegation.sh "  FAIL  sandbox_has_opencode_client" ""
 # subscription: the alert counts only from a history read with exit 0
 for status in 1 0; do
     verdict=FAIL; [[ ${status} -eq 0 ]] && verdict=PASS
@@ -1389,9 +1546,10 @@ for status in 1 0; do
     _rule '^exec -i gw node -e' "${status}" ok
     _observe "policy_check_ending_with_${status}_$(_ends "${verdict}")" stack-security.sh "  ${verdict}  agent_tool_policy" ""
 done
+fi
 
 echo ""
-echo "==> Ownership contract results: ${PASS} passed, ${FAIL} failed"
+echo "==> Ownership contract results: ${PASS} passed, ${FAIL} failed, after ${SECONDS}s"
 if [[ ${FAIL} -gt 0 ]]; then
     echo "==> Failed contracts: ${FAILED_NAMES[*]}"
     exit 1

@@ -37,6 +37,10 @@ export OPENCLAW_E2E_USER_PASSWORD="e2e-user-password-of-the-oidc-stack"
 export OPENCLAW_E2E_GATEWAY_PASSWORD=$'e2e-gateway-password-of-the-oidc-stack\n'
 export OPENCLAW_E2E_GATEWAY_PASSWORD_HELD='e2e-gateway-password-of-the-oidc-stack\n'
 export OPENCLAW_E2E_ALERT_TOKEN="e2e-alert-token-of-the-oidc-stack"
+# Authentik runs from the image of its newest release, as production takes it;
+# the run stops when GitHub does not name it
+OPENCLAW_E2E_AUTHENTIK_VERSION=$(python3 "${STACK_ROOT}/tests/authentik-release.py") || exit 1
+export OPENCLAW_E2E_AUTHENTIK_VERSION
 COMPOSE=(docker compose -f docker-compose.yml)
 # the images the services of the stack were built as
 STACK_DOWN_ARGS=(--rmi local)
@@ -51,7 +55,7 @@ stack_subnet_free "${E2E_SUBNET}" || exit 1
 stack_down || exit 1
 stack_trap stack_cleanup
 
-echo "==> OIDC sign-in end to end"
+echo "==> OIDC sign-in end to end, Authentik ${OPENCLAW_E2E_AUTHENTIK_VERSION}"
 stack_private_build openclaw-gateway openclaw-alert-relay || exit 1
 "${COMPOSE[@]}" build --quiet || exit 1
 "${COMPOSE[@]}" up -d authentik-db authentik authentik-worker oauth2-proxy openclaw-gateway openclaw-alert-relay reverse-proxy || exit 1
@@ -125,6 +129,6 @@ echo ""
 echo "==> OIDC sign-in end to end: ${PASS} passed, ${FAIL} failed"
 if [[ ${FAIL} -gt 0 ]]; then
     echo "==> Failed contracts: ${FAILED_NAMES[*]}"
-    "${COMPOSE[@]}" logs --tail 60 openclaw-gateway openclaw-alert-relay reverse-proxy oauth2-proxy 2>&1
+    "${COMPOSE[@]}" logs --tail 60 authentik authentik-worker openclaw-gateway openclaw-alert-relay reverse-proxy oauth2-proxy 2>&1
     exit 1
 fi

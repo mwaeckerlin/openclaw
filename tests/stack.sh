@@ -9,8 +9,11 @@
 #
 # The product images a runner tests are built from this checkout under the
 # private tags of its stack (stack_private_build), never taken from the shared
-# tags mwaeckerlin/openclaw:*, which another checkout can build in between. The
-# traps of stack_trap clean up on every way out: INT and TERM end the runner
+# tags mwaeckerlin/openclaw:*, which another checkout can build in between;
+# only OPENCLAW_E2E_PUBLISHED_IMAGES=true, set by the ranges of the pipeline
+# (tests/test-range.sh), takes those tags as they are.
+#
+# The traps of stack_trap clean up on every way out: INT and TERM end the runner
 # with 130 and 143 once the command that runs has ended, and the cleanup runs
 # to its end while the lock of the stack is still held.
 
@@ -258,14 +261,53 @@ stack_image() {
 # stack (tests/private-image.yml); the tags are recorded for the cleanup before
 # the build starts, since an interrupted build can already have written one.
 # The empty env file keeps compose from reading the .env of the checkout, which
-# holds the credentials of the developer's own stack
+# holds the credentials of the developer's own stack. With
+# OPENCLAW_E2E_PUBLISHED_IMAGES=true it builds nothing and takes the images
+# under the names docker-compose.yml gives them, as the job test of the
+# pipeline pulls them and `npm run build` tags them, under the private tags
 stack_private_build() {
     local service tag
+    case "${OPENCLAW_E2E_PUBLISHED_IMAGES:-false}" in
+        true)
+            local published
+            for service in "$@"; do
+                tag=$(_stack_private_tag "${service}") || return 1
+                published=$(_stack_published_image "${service}") || return 1
+                if ! docker image inspect "${published}" > /dev/null 2>&1; then
+                    echo "${published} is not on this machine; the pipeline pulls it, and locally \`npm run build\` builds it" >&2
+                    return 1
+                fi
+                stack_image "${published}" "${tag}" || return 1
+            done
+            return 0 ;;
+        false) ;;
+        *) echo "OPENCLAW_E2E_PUBLISHED_IMAGES is '${OPENCLAW_E2E_PUBLISHED_IMAGES}'; it must be true or false" >&2; return 1 ;;
+    esac
     for service in "$@"; do
         tag=$(_stack_private_tag "${service}") || return 1
         STACK_PRIVATE_TAGS+=("${tag}")
     done
     stack_run docker compose --env-file /dev/null --project-directory "${STACK_ROOT}" -f "${STACK_ROOT}/docker-compose.yml" -f "${STACK_ROOT}/tests/private-image.yml" build --quiet "$@"
+}
+
+# _stack_published_image <service>: the image the service names in
+# docker-compose.yml, read from its `image:` line
+_stack_published_image() {
+    local line service=false image=""
+    local key='^  [^ #]' image_line='^    image: *([^ ]+) *$'
+    while IFS= read -r line; do
+        if [[ "${line}" =~ ${key} ]]; then
+            if [[ "${line}" == "  $1:" ]]; then service=true; else service=false; fi
+        elif [[ "${service}" == true && "${line}" =~ ${image_line} ]]; then
+            image="${BASH_REMATCH[1]}"
+            break
+        fi
+    done < "${STACK_ROOT}/docker-compose.yml"
+    if [[ -z "${image}" ]]; then
+        echo "the service $1 names no image in ${STACK_ROOT}/docker-compose.yml" >&2
+        return 1
+    fi
+    echo "${image}"
 }
 
 # _stack_private_tag <service>: the private tag of a product service of docker-compose.yml
@@ -370,9 +412,13 @@ stack_run() {
 }
 
 # _stack_interrupted <status>: a signal lets the active child end by itself and
-# ends the runner with the status of the signal; the EXIT trap cleans up
+# ends the runner with the status of the signal; the EXIT trap cleans up. Bash
+# runs a trap between two commands, so a signal right after `"$@" &` of
+# stack_run finds STACK_CHILD still empty. The trap therefore waits for every
+# background child. That is the child of stack_run, the only background
+# command of a runner
 _stack_interrupted() {
-    [[ -z "${STACK_CHILD}" ]] || wait "${STACK_CHILD}" 2> /dev/null
+    wait 2> /dev/null
     exit "$1"
 }
 

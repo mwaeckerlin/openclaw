@@ -6,11 +6,19 @@
 #
 # Uses OpenCode's HTTP API at OPENCLAW_OPENCODE_URL: creates a session (or
 # continues --session), sends the task, waits until OpenCode is done (at most
-# OPENCLAW_OPENCODE_TIMEOUT seconds, default 7200), and prints the text of its
-# answer, followed by the session id for a follow-up.
-# `opencode run --attach` reaches the server as well, but in OpenCode 1.18 it
-# prints no answer text without a terminal (measured 2026-09-28), so the
-# agent uses this command.
+# OPENCLAW_OPENCODE_TIMEOUT seconds for the whole command, default 7200), and
+# prints the text of its answer, followed by the session id for a follow-up.
+# OpenCode 2 serves its API below /api and answers GET /api/info with its
+# version; an older server, which has no such route and answers with its web
+# page or 404, gets the API of OpenCode 1, and any other answer ends the command.
+# With OpenCode 2, --dir sets the directory of a new session only; the task
+# goes with an id of its own, and the answer is what the session stores after
+# that message, also when another client prompts the same session.
+# OPENCLAW_OPENCODE_TIMEOUT that is no whole number of seconds from 1 to
+# 999999999 ends the command with exit code 3, as a missing
+# OPENCLAW_OPENCODE_URL does.
+# `opencode run --attach` reaches the server as well, but OpenCode 1.18 prints
+# no answer text through it without a terminal, so the agent uses this command.
 set -euo pipefail
 
 usage() { echo "usage: opencode-delegate [--dir <path>] [--session <id>] \"<task>\"" >&2; exit 2; }
@@ -35,44 +43,234 @@ if [ -z "${url}" ]; then
   exit 3
 fi
 url="${url%/}"
-
-query=""
-if [ -n "${dir}" ]; then
-  query="?directory=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "${dir}")"
+timeout="${OPENCLAW_OPENCODE_TIMEOUT:-7200}"
+# a whole number of seconds from 1 to 999999999, read in base 10, so a leading
+# zero does not make the number octal; at most nine digits, so the arithmetic
+# of bash cannot overflow
+if [[ ! "${timeout}" =~ ^[0-9]{1,9}$ ]] || [ $(( 10#${timeout} )) -eq 0 ]; then
+  echo "opencode-delegate: OPENCLAW_OPENCODE_TIMEOUT is '${timeout}'; it must be a whole number of seconds from 1 to 999999999, such as 7200" >&2
+  exit 3
 fi
+timeout=$(( 10#${timeout} ))
+deadline=$(( $(date +%s) + timeout ))
+query=""
+
+timed_out() {
+  echo "opencode-delegate: OpenCode server at ${url} is not reachable or did not answer within ${timeout}s" >&2
+  # the run goes on on the server, and --session continues it
+  [ -z "${session}" ] || echo "OpenCode session: ${session}" >&2
+  exit 4
+}
+
+remaining() {
+  # the seconds left until the deadline of the whole command, or exit 4 when none are left
+  local left=$(( deadline - $(date +%s) ))
+  [ "${left}" -gt 0 ] || timed_out
+  echo "${left}"
+}
+
+request() {
+  # request <method> <path> [<json body>]: the answer, then its HTTP status on the last line
+  # each request ends at the deadline of the whole command, so a stalled server
+  # ends the command after OPENCLAW_OPENCODE_TIMEOUT seconds
+  local left
+  left=$(remaining) || exit $?
+  curl -sS -m "${left}" -X "$1" -H "content-type: application/json" \
+    -w '\n%{http_code}' ${3:+--data-binary "$3"} "${url}$2${query}" || timed_out
+}
+
+password_hint() {
+  # password_hint <HTTP status>: the end of the message for a server that asks for a password
+  case "$1" in
+    401|403) echo "; the server asks for a password, so OPENCLAW_OPENCODE_URL must name a proxy that adds it" ;;
+  esac
+}
 
 api() {
   # api <method> <path> [<json body>]
   local status body
-  # a stalled server ends the wait after OPENCLAW_OPENCODE_TIMEOUT seconds
-  body=$(curl -sS -m "${OPENCLAW_OPENCODE_TIMEOUT:-7200}" -X "$1" -H "content-type: application/json" \
-    -w '\n%{http_code}' ${3:+--data-binary "$3"} "${url}$2${query}") || {
-    echo "opencode-delegate: OpenCode server at ${url} is not reachable or did not answer within ${OPENCLAW_OPENCODE_TIMEOUT:-7200}s" >&2; exit 4; }
+  body=$(request "$@") || exit $?
   status="${body##*$'\n'}"
   body="${body%$'\n'*}"
   if [ "${status}" -ge 400 ]; then
-    echo "opencode-delegate: OpenCode answered HTTP ${status} on $1 $2: ${body}" >&2
+    echo "opencode-delegate: OpenCode answered HTTP ${status} on $1 $2: ${body}$(password_hint "${status}")" >&2
     exit 5
   fi
   printf '%s' "${body}"
 }
 
-if [ -z "${session}" ]; then
-  title=$(printf '%s' "${task}" | head -c 60)
-  # api runs in a subshell here: its exit code is taken over before the answer
-  # is parsed, so a failed call ends with its own code and message
-  created=$(api POST /session "$(node -e 'console.log(JSON.stringify({ title: process.argv[1] }))' "${title}")") || exit $?
-  session=$(printf '%s' "${created}" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).id)')
-fi
+field() {
+  # field <json> <path> <call>: the value at the dotted path, or exit 5 naming the call
+  printf '%s' "$1" | node -e '
+      const [path, call] = process.argv.slice(1)
+      let value
+      try { value = path.split(".").reduce((node, key) => node?.[key], JSON.parse(require("fs").readFileSync(0, "utf8"))) } catch {}
+      if (value === undefined || value === null) { console.error(`opencode-delegate: OpenCode answered ${call} without ${path}`); process.exit(5) }
+      console.log(value)' "$2" "$3"
+}
 
-reply=$(api POST "/session/${session}/message" \
-  "$(node -e 'console.log(JSON.stringify({ parts: [{ type: "text", text: process.argv[1] }] }))' "${task}")") || exit $?
-printf '%s' "${reply}" | node -e '
-    const reply = JSON.parse(require("fs").readFileSync(0, "utf8"))
-    const text = (reply.parts ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n").trim()
-    const error = reply.info?.error
-    if (error) { console.error("opencode-delegate: OpenCode reported: " + JSON.stringify(error)); process.exit(6) }
-    console.log(text || "(OpenCode gave no text answer)")
-  '
+# OpenCode 2 names its version on GET /api/info; OpenCode 1 has no such route
+# and answers with its web page (200, HTML, measured on 1.19.6) or with 404
+info=$(request GET /api/info) || exit $?
+info_status="${info##*$'\n'}"
+case "${info_status}" in
+  200)
+    if field "${info%$'\n'*}" version "GET /api/info" >/dev/null 2>&1; then
+      generation=2
+    else
+      generation=1
+    fi ;;
+  404) generation=1 ;;
+  401|403)
+    echo "opencode-delegate: OpenCode answered HTTP ${info_status} on GET /api/info: ${info%$'\n'*}$(password_hint "${info_status}")" >&2
+    exit 5 ;;
+  *)
+    echo "opencode-delegate: OpenCode answered HTTP ${info_status} on GET /api/info, so the generation of its API is unknown: ${info%$'\n'*}" >&2
+    exit 5 ;;
+esac
+title="${task:0:60}"
+
+if [ "${generation}" = 1 ]; then
+  if [ -n "${dir}" ]; then
+    query="?directory=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "${dir}")"
+  fi
+  if [ -z "${session}" ]; then
+    # api runs in a subshell here: its exit code is taken over before the answer
+    # is parsed, so a failed call ends with its own code and message
+    created=$(api POST /session "$(node -e 'console.log(JSON.stringify({ title: process.argv[1] }))' "${title}")") || exit $?
+    session=$(printf '%s' "${created}" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).id)')
+  fi
+  reply=$(api POST "/session/${session}/message" \
+    "$(node -e 'console.log(JSON.stringify({ parts: [{ type: "text", text: process.argv[1] }] }))' "${task}")") || exit $?
+  printf '%s' "${reply}" | node -e '
+      const reply = JSON.parse(require("fs").readFileSync(0, "utf8"))
+      const text = (reply.parts ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n").trim()
+      const error = reply.info?.error
+      if (error) { console.error("opencode-delegate: OpenCode reported: " + JSON.stringify(error)); process.exit(6) }
+      console.log(text || "(OpenCode gave no text answer)")
+    '
+else
+  # OpenCode 2 fixes the directory of a session when it creates it, so --dir
+  # applies to a new session and a continued session keeps its own
+  if [ -z "${session}" ]; then
+    created=$(api POST /api/session "$(node -e '
+        const [title, directory] = process.argv.slice(1)
+        console.log(JSON.stringify(directory ? { title, location: { directory } } : { title }))' "${title}" "${dir}")") || exit $?
+    session=$(field "${created}" data.id "POST /api/session") || exit $?
+  fi
+  # the prompt carries an id of its own and goes into the queue of the session;
+  # the run of this prompt is what the session stores after the message with
+  # that id, up to the next user or idle message (BUGS.md, the entry of
+  # 2026-12-13 on the busy session)
+  prompt_id=$(node -e 'console.log("msg_openclaw" + require("crypto").randomBytes(12).toString("hex"))')
+  queued=$(api POST "/api/session/${session}/prompt" \
+    "$(node -e 'console.log(JSON.stringify({ id: process.argv[1], text: process.argv[2], delivery: "queue" }))' "${prompt_id}" "${task}")") || exit $?
+  stored=$(field "${queued}" data.id "POST /api/session/${session}/prompt") || exit $?
+  if [ "${stored}" != "${prompt_id}" ]; then
+    echo "opencode-delegate: OpenCode stored the prompt as ${stored}, not under its id ${prompt_id}, so its answer cannot be told apart" >&2
+    exit 5
+  fi
+  pages=$(mktemp)
+  trap 'rm -f "${pages}"' EXIT
+  limit=100
+  # scan_list: the messages newest first, page by page back to the prompt, read
+  # into answer and scanned. scanned 0: the run has ended and answer holds its
+  # text; 6: OpenCode reported an error; 7: the run goes on, or the listing
+  # lacks the prompt yet; 5: the answer is no message list
+  scan_list() {
+    local page page_query="order=desc&limit=${limit}"
+    : > "${pages}"
+    while :; do
+      page=$(api GET "/api/session/${session}/message?${page_query}") || exit $?
+      printf '%s\0' "${page}" >> "${pages}"
+      scanned=0
+      # exit 8: an older page follows, its cursor on stdout
+      answer=$(node -e '
+          const [file, id, session] = process.argv.slice(1)
+          const messages = []
+          let cursor
+          for (const text of require("fs").readFileSync(file, "utf8").split("\u0000").slice(0, -1)) {
+            let page
+            try { page = JSON.parse(text) } catch {}
+            if (!Array.isArray(page?.data)) { console.error(`opencode-delegate: OpenCode answered GET /api/session/${session}/message without a message list`); process.exit(5) }
+            messages.push(...page.data)
+            // an empty page ends the listing, also when it names a cursor
+            cursor = page.data.length ? page.cursor?.next : undefined
+          }
+          const at = messages.findIndex((message) => message.id === id)
+          if (at < 0) {
+            if (cursor) { console.log(encodeURIComponent(cursor)); process.exit(8) }
+            process.exit(7)
+          }
+          // what the session stored after the prompt, oldest first, up to the
+          // next user or idle message; synthetic and compaction messages
+          // belong to the run
+          const after = messages.slice(0, at).reverse()
+          const end = after.findIndex((message) => message.type === "idle" || message.type === "user")
+          if (end < 0) process.exit(7)
+          const stop = after[end]
+          // newest first: the answer is the newest assistant message of the run
+          // that holds text, as OpenCode 1 answered with the last message of the run
+          const run = after.slice(0, end).filter((message) => message.type === "assistant").reverse()
+          // the result of the run is its idle message; where the next prompt
+          // ends the run, it is the newest assistant message. An error of an
+          // earlier step that the run recovered from does not count
+          const error = stop.type === "idle" ? stop.error : run[0]?.error
+          const outcome = stop.type === "idle" ? stop.outcome : "succeeded"
+          if (error || outcome !== "succeeded") {
+            console.error("opencode-delegate: OpenCode reported: " + JSON.stringify(error ?? { outcome }))
+            process.exit(6)
+          }
+          const texts = run.map((message) => (message.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n").trim())
+          console.log(texts.find(Boolean) || "(OpenCode gave no text answer)")
+        ' "${pages}" "${prompt_id}" "${session}") || scanned=$?
+      [ "${scanned}" = 8 ] || return 0
+      page_query="cursor=${answer}&limit=${limit}"
+    done
+  }
+  # the loop reads the prompt and the message list before each wait, and each
+  # wait lasts at most 5s, so the command answers once the run has ended, also
+  # while the session goes on with a later prompt
+  while :; do
+    # a prompt that waits in the inbox is no message of the session yet: 404
+    # until OpenCode delivers it, after the output of the run before it
+    delivered=$(request GET "/api/session/${session}/message/${prompt_id}") || exit $?
+    status="${delivered##*$'\n'}"
+    if [ "${status}" = 200 ]; then
+      scan_list
+      if [ "${scanned}" = 0 ]; then
+        printf '%s\n' "${answer}"
+        break
+      fi
+      [ "${scanned}" = 7 ] || exit "${scanned}"
+    # only OpenCode's own answer for a message it does not hold yet means the
+    # prompt waits; a 404 of a server without the route ends the command
+    elif [ "${status}" != 404 ] || [[ "${delivered%$'\n'*}" != *MessageNotFoundError* ]]; then
+      echo "opencode-delegate: OpenCode answered HTTP ${status} on GET /api/session/${session}/message/${prompt_id}: ${delivered%$'\n'*}$(password_hint "${status}")" >&2
+      exit 5
+    fi
+    # the wait route is experimental in OpenCode 2: without it the loop polls
+    # each second. A wait that the 5s end, or the deadline of the command,
+    # cut off counts as answered: the next pass reads the list, or ends at the
+    # deadline
+    left=$(remaining) || exit $?
+    started=${SECONDS}
+    waited_exit=0
+    waited=$(curl -s -m "$(( left < 5 ? left : 5 ))" -X POST -H "content-type: application/json" \
+      -w '\n%{http_code}' "${url}/api/experimental/session/${session}/wait") || waited_exit=$?
+    case "${waited_exit}" in
+      0) ;;
+      28) waited=$'\n'"cut" ;;
+      *) timed_out ;;
+    esac
+    case "${waited##*$'\n'}" in
+      2??|404|405|cut) ;;
+      *) echo "opencode-delegate: OpenCode answered HTTP ${waited##*$'\n'} on POST /api/experimental/session/${session}/wait: ${waited%$'\n'*}" >&2; exit 5 ;;
+    esac
+    # a wait that answers at once, as without the route, is followed by a
+    # second's pause, so the loop does not ask the server without a break
+    [ $(( SECONDS - started )) -ge 1 ] || sleep 1
+  done
+fi
 echo
 echo "OpenCode session: ${session}"

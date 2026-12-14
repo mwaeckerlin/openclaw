@@ -56,9 +56,12 @@ stack_trap cleanup
 # the recording OpenAI-compatible endpoint shared by the tests
 STUB_SERVER="$(cat tests/openai-stub.cjs)"
 
+# the gateway with a device pairing runs without a network, so its doctor
+# cannot install DuckDuckGo from npm and would wait for three attempts
 BASE_ENV=(
     -e OPENCLAW_GATEWAY_TOKEN=test-token
     -e "OPENCLAW_SANDBOX_SSH_PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----"
+    -e OPENCLAW_DUCKDUCKGO_ENABLED=false
 )
 
 # wait_healthy: <container> — until the gateway answers /healthz or stops
@@ -87,18 +90,25 @@ else
     # list of the gateway image; a source label proves nothing, a copy built
     # from the upstream Dockerfile carries the same one. BuildKit keeps the
     # base it pulled in its own cache, so the image store holds none or an
-    # older release under the same tag; it is pulled here for the comparison
-    docker pull --quiet "${BASE_IMAGE}" >/dev/null
-    BASE_LAYERS=$(docker image inspect --format '{{join .RootFS.Layers " "}}' "${BASE_IMAGE}" 2>/dev/null)
+    # older release under the same tag; it is pulled here for the comparison.
+    # A published image (OPENCLAW_E2E_PUBLISHED_IMAGES, tests/stack.sh) is
+    # tested after its build, when latest can name a newer release, so it is
+    # compared with the release of the official image it records as its version
+    COMPARED_BASE="${BASE_IMAGE}"
+    if [[ "${OPENCLAW_E2E_PUBLISHED_IMAGES:-false}" == true ]]; then
+        COMPARED_BASE="openclaw/openclaw:$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "${IMAGE}" 2>/dev/null)"
+    fi
+    docker pull --quiet "${COMPARED_BASE}" >/dev/null
+    BASE_LAYERS=$(docker image inspect --format '{{join .RootFS.Layers " "}}' "${COMPARED_BASE}" 2>/dev/null)
     BASE_LAYERS_STATUS=$?
     IMAGE_LAYERS=$(docker image inspect --format '{{join .RootFS.Layers " "}}' "${IMAGE}")
     IMAGE_LAYERS_STATUS=$?
     if [[ ${BASE_LAYERS_STATUS} -ne 0 || ${IMAGE_LAYERS_STATUS} -ne 0 ]]; then
-        _fail "official_openclaw_base" "the layers of ${BASE_IMAGE} (exit ${BASE_LAYERS_STATUS}) or of ${IMAGE} (exit ${IMAGE_LAYERS_STATUS}) could not be read"
+        _fail "official_openclaw_base" "the layers of ${COMPARED_BASE} (exit ${BASE_LAYERS_STATUS}) or of ${IMAGE} (exit ${IMAGE_LAYERS_STATUS}) could not be read"
     elif [[ -n "${BASE_LAYERS}" && "${IMAGE_LAYERS}" == "${BASE_LAYERS}"* ]]; then
         _pass "official_openclaw_base"
     else
-        _fail "official_openclaw_base" "${IMAGE} is not built on the layers of ${BASE_IMAGE}"
+        _fail "official_openclaw_base" "${IMAGE} is not built on the layers of ${COMPARED_BASE}"
     fi
 
     # the skills of this image each in a directory of their own beside the
@@ -128,7 +138,8 @@ else
         fi
     }
 
-    validate defaults
+    # the production default with DuckDuckGo on; a fresh container runs no doctor
+    validate defaults -e OPENCLAW_DUCKDUCKGO_ENABLED=true
     validate model_providers \
         -e OPENAI_API_KEY=sk-test \
         -e OPENROUTER_API_KEY=or-test \

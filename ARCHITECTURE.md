@@ -15,7 +15,7 @@ The stack runs [OpenClaw](#agent-runtime) with command sessions in an SSH sandbo
 
 ### 1.1 Requirements overview
 
-The operator configures `.env`, pairs the MCP gateway once and starts the stack. Users give tasks through the Control UI or a [chat platform](#chat-platform); the agent runs commands in the sandbox and reports the result. A failed subscription model call through [LiteLLM](#model-proxy) produces a sign-in notice. The Control UI tab "Subscription login" opens the configured provider sign-in page. [Grafana and Alertmanager](#monitoring-service) send alerts into the chat. [FEATURES.md](FEATURES.md) describes F1 to F18.
+The operator configures `.env`, pairs the MCP gateway once and starts the stack. Users give tasks through the Control UI or a [chat platform](#chat-platform); the agent runs commands in the sandbox and reports the result. A failed subscription model call through [LiteLLM](#model-proxy) produces a sign-in notice. The Control UI tab "Subscription login" opens the configured provider sign-in page. [Grafana and Alertmanager](#monitoring-service) send alerts into the chat. The scheduler of the gateway runs cron jobs at their time, agent turns and commands on the gateway. [FEATURES.md](FEATURES.md) describes F1 to F21.
 
 ![openclaw user story](doc/openclaw-user-story.svg)
 
@@ -175,7 +175,7 @@ mcp --> gh : API
 | --- | --- | --- | --- |
 | `openclaw-gateway` | `mwaeckerlin/openclaw:gateway` | runs the agent, holds its service credentials, renders `openclaw.json`, loads the plugin `litellm-subscription` | `openclaw-config` on `/home/node/.openclaw` |
 | `openclaw-sandbox` | `mwaeckerlin/openclaw:sandbox` | SSH sandbox on `mwaeckerlin/sandbox-base` with the agent's tools, skills and [OpenCode](#development-agent) | `openclaw-workspace` on `/home/somebody` |
-| `openclaw-mcp-gateway` | `mwaeckerlin/openclaw-mcp-gateway` | MCP server for safe `openclaw` commands, holds the gateway token | none |
+| `openclaw-mcp-gateway` | `mwaeckerlin/openclaw-mcp-gateway` | MCP server for safe `openclaw` commands, holds the gateway token, or in trusted-proxy mode signs in as a trusted proxy with its own user | none |
 | `openclaw-opencode-gateway` | `mwaeckerlin/opencode:gateway` | adds the keys of [LiteLLM](#model-proxy) and [Hindsight](#memory-service) for [OpenCode](#development-agent) in the sandbox | none |
 | `openclaw-dind` | `mwaeckerlin/dockindock` | rootless inner container runtime for the sandbox, TCP port 2375 | `openclaw-docker` on `/docker-data` |
 | `mcp-github` | `mwaeckerlin/mcp-github` | MCP server for the [code hosting service](#code-hosting-service), holds `GITHUB_TOKEN` | none |
@@ -249,7 +249,7 @@ A call of the agent to a model of `OPENCLAW_SUBSCRIPTION_MODEL_PREFIX` ends in a
 | Network | Services |
 | --- | --- |
 | `gateway-sandbox` | `openclaw-gateway`, `openclaw-sandbox` |
-| `gateway-mcp-gateway` | `openclaw-gateway`, `openclaw-mcp-gateway` |
+| `gateway-mcp-gateway` | `openclaw-gateway`, `openclaw-mcp-gateway`; no other service joins it, because in trusted-proxy mode the gateway trusts the address of `openclaw-mcp-gateway` in it |
 | `sandbox-mcp-gateway` | `openclaw-sandbox`, `openclaw-mcp-gateway` |
 | `sandbox-dind` | `openclaw-sandbox`, `openclaw-dind` |
 | `sandbox-mcp-github` | `openclaw-sandbox`, `mcp-github` |
@@ -265,7 +265,7 @@ On a swarm, the networks get `driver_opts.encrypted: "true"`, the credentials co
 
 ### 7.3 Images
 
-The shared workflow of `mwaeckerlin/scratch` builds `gateway`, `sandbox` and `alert-relay` on pushes to `master` and when its hourly check finds a changed parent image or download, or an image at least a week old, natively for amd64 and arm64, runs `npm test`, and publishes each under its tag, the tag with the build date, the tag with the version and the tag with version and date on [Docker Hub](#image-registry).
+The shared workflow of `mwaeckerlin/scratch` builds `gateway`, `sandbox` and `alert-relay` on pushes to `master` and when its hourly check finds a changed parent image or download, or an image at least a week old, natively for amd64 and arm64, pushes them under an architecture tag, runs the test groups of `npm test` on the pushed images in ranges of one job each per architecture (`test-jobs`, `tests/test-range.sh`), and publishes each under its tag, the tag with the build date, the tag with the version and the tag with version and date on [Docker Hub](#image-registry).
 
 ## 8. Cross-cutting Concepts
 
@@ -317,7 +317,11 @@ The login tab uses the plugin's native browser entry. Its link opens the configu
 
 ### 9.8 Sign-in through the reverse proxy
 
-OpenClaw has no OpenID Connect client; its mode `trusted-proxy` takes the user from a header of a reverse proxy that signed the visitor in, such as `mwaeckerlin/reverse-proxy` with `OIDC_AUTH`. The gateway accepts that header only from the addresses of `OPENCLAW_TRUSTED_PROXIES_JSON`, and OpenClaw takes no gateway token in this mode, so the plugin writes its notes into the chat with the gateway password, which OpenClaw accepts only from the gateway's own loopback address. The MCP gateway signs in with the gateway token, so this deployment's MCP gateway cannot provide its `openclaw` commands in trusted-proxy mode.
+OpenClaw has no OpenID Connect client; its mode `trusted-proxy` takes the user from a header of a reverse proxy that signed the visitor in, such as `mwaeckerlin/reverse-proxy` with `OIDC_AUTH`. The gateway accepts that header only from the addresses of `OPENCLAW_TRUSTED_PROXIES_JSON`, and OpenClaw takes no gateway token in this mode, so the plugin writes its notes into the chat with the gateway password, which OpenClaw accepts only from the gateway's own loopback address.
+
+The MCP gateway signs in as a second trusted proxy: it sends its own user in the user header, the headers the gateway requires, and its client's address as `X-Forwarded-For`, and the gateway lists its fixed address in `gateway-mcp-gateway` among the trusted proxies and its user among the allowed users. That network carries no other service, so no other container can send from the trusted address. Its pre-paired device identity gives its websocket calls their scopes.
+
+OpenClaw reads no group header. A trusted-proxy request takes its scopes from the proxy only through `x-openclaw-scopes`: on the websocket that header caps the scopes of the device, on HTTP it declares them, and without it an HTTP request gets every operator scope including admin. The deployment therefore grants administrators by group in the reverse proxy: the proxy sends `x-openclaw-scopes` per group, the gateway requires the header, and browser pairing approves devices with every scope up to admin, which the header narrows per request. A paired browser keeps that grant outside the proxy, where no header narrows it, until `openclaw devices remove <deviceId>` removes the device. OpenClaw's security audit reports that approval scope as critical ([11.1](#111-risks)); the alternative is fixed scopes per user name in `OPENCLAW_GATEWAY_AUTH_IDENTITY_SCOPES_JSON`.
 
 ## 10. Quality Requirements
 
@@ -332,6 +336,7 @@ OpenClaw has no OpenID Connect client; its mode `trusted-proxy` takes the user f
 | A subscription model fails at a real [LiteLLM](#model-proxy) | the chat shows the login link once, the Control UI the login tab | `tests/subscription.sh` |
 | [Grafana or Alertmanager](#monitoring-service) sends an alert, with and without the token | with it the chat shows the alert and no model is asked, without it 401 | `tests/subscription.sh` |
 | A container in `gateway-grafana` tries every port and address | only port 8080 of the relay answers, only the alert route reaches the gateway | `tests/alert-network.sh` |
+| A browser signs in at Authentik and opens the Control UI over plain HTTP behind Traefik with forward auth to an Authentik outpost, as an administrator and as a user; a client sends the sign-in headers itself | no token prompt, the device is paired, only the administrator gets admin, in the session and in the grant of the device; forged headers without a sign-in get the redirect of the outpost to the sign-in, forged headers of a signed-in user or from an untrusted address get 401 or 403; the MCP gateway runs its `openclaw` commands, and a refusal of the gateway reaches the agent as an error | `tests/forward-auth.sh` |
 
 ## 11. Risks and Technical Debt
 
@@ -344,6 +349,8 @@ OpenClaw has no OpenID Connect client; its mode `trusted-proxy` takes the user f
 - The gateway connects to the sandbox with `strictHostKeyChecking: false` and relies on the isolation of the Docker network.
 - With the login address, the Control UI runs the native pages of every installed plugin with the rights of the logged-in operator, those of `PLUGINS` included.
 - The alert route does not slow down wrong tokens; its token is the barrier on `gateway-grafana`, where the relay lets nothing else of the gateway through.
+- Administrators by group rest on automatic browser pairing with every scope up to `operator.admin`, which OpenClaw's security audit reports as critical: the scopes of each new browser depend on the header of the proxy alone, and a paired browser keeps its grant outside the proxy until the operator removes the device.
+- In trusted-proxy mode any container on `gateway-mcp-gateway` that takes the fixed address of the MCP gateway signs in as any user; the network carries the gateway and the MCP gateway alone.
 - The plugin uses SDK interfaces of [OpenClaw](#agent-runtime) that are marked experimental (Control UI descriptors, native pages, plugin routes); a release that changes them breaks the tab, the note or the route, which `tests/subscription.sh` shows.
 
 ### 11.2 Technical debt

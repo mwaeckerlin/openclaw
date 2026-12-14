@@ -4,8 +4,9 @@
 // only for the files the group started and ended on, a group starts only on
 // prerequisites that passed on its own files, the verdict counts only for
 // the files the run ends with, files that git cannot list start nothing and
-// pass nothing, and one invocation at a time holds the lock of the journal. No
-// test group of the project runs.
+// pass nothing, one invocation at a time holds the lock of the journal, and a
+// CI runner (CI=true) runs one group at a time. No test group of the project
+// runs.
 //
 // Usage: node tests/regression-source.mjs
 import { spawn, spawnSync } from "node:child_process";
@@ -277,6 +278,43 @@ const timer = setInterval(() => { if (existsSync(process.argv[2]) || Date.now() 
   check("free_lock_file_with_a_fresh_timestamp_is_taken",
     free.status === 0 && same(free.ran, [unit]) && existsSync(LOCK_FILE),
     `exit ${free.status}, ran ${free.ran.join(" ")}: ${free.output.trim().split("\n").slice(-3).join(" | ")}`);
+
+  // two workers: outside CI the second group starts while the first one holds;
+  // on a CI runner (CI=true) it waits for the first to end, also with
+  // REGRESSION_WORKERS=2
+  for (const ci of [false, true]) {
+    const FIFTH = join(ROOT, `fifth-${ci}`);
+    const LET_DOCS_GO = join(ROOT, `let-docs-go-${ci}`);
+    mkdirSync(FIFTH);
+    spawnSync("git", ["init", "-q"], { cwd: FIFTH });
+    writeFileSync(join(FIFTH, "source.txt"), "state A\n");
+    const fifthEnv = { ...env, REGRESSION_WORKERS: "2", REGRESSION_JOURNAL: join(ROOT, `fifth-journal-${ci}`, "regression.json") };
+    delete fifthEnv.CI;
+    if (ci) fifthEnv.CI = "true";
+    writeFileSync(CONTROL, JSON.stringify({ hold: { script: docs, until: LET_DOCS_GO } }));
+    writeFileSync(RECORD, "");
+    const run = spawn("node", [REGRESSION, "--from", "docs", "--to", "unit"], { cwd: FIFTH, env: fifthEnv, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    run.stdout.on("data", (chunk) => { output += chunk; });
+    run.stderr.on("data", (chunk) => { output += chunk; });
+    const runEnded = ended(run);
+    const ran = () => readFileSync(RECORD, "utf8").split("\n").filter(Boolean);
+    const docsStarted = await until(() => ran().includes(docs));
+    // the second group starts in the same pass as the first, so 2s is ample
+    if (!ci) await until(() => ran().includes(unit));
+    else await pause(2000);
+    const whileDocsHeld = ran();
+    writeFileSync(LET_DOCS_GO, "1");
+    const status = await runEnded;
+    const name = ci ? "ci_runner_runs_one_group_at_a_time" : "two_workers_run_groups_together_outside_ci";
+    // two groups started together may write the record in either order
+    const sorted = (list) => [...list].sort();
+    const want = ci ? [docs] : sorted([docs, unit]);
+    const ranAll = ci ? ran() : sorted(ran());
+    check(name, docsStarted && same(ci ? whileDocsHeld : sorted(whileDocsHeld), want) && status === 0
+      && same(ranAll, ci ? [docs, unit] : sorted([docs, unit])),
+      `while ${docs} held: ${whileDocsHeld.join(" ")}; exit ${status}, ran ${ran().join(" ")}: ${output.trim().split("\n").slice(-3).join(" | ")}`);
+  }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });
 }

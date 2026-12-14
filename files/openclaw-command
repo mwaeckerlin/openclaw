@@ -1,0 +1,11 @@
+#!/bin/sh -e
+# The openclaw command of the gateway image, first in PATH. `docker exec`
+# starts a process with the variables of the container, without the Docker
+# secrets and the keys that the entrypoint exports, so the command sets them
+# the same way before it runs OpenClaw: the variables openclaw.json names,
+# such as the gateway password for `openclaw devices remove` in trusted-proxy
+# mode, resolve inside the container as they do in the gateway.
+. /load-secrets.sh
+load_secrets
+derive_api_keys
+exec node /app/openclaw.mjs "$@"

@@ -1,23 +1,10 @@
 #!/bin/sh -e
 echo "==== Setting All Secrets ===="
-for secret in /run/secrets/*; do
-  test -e "$secret" || continue
-  varname=$(basename "$secret" | tr '[:lower:]-' '[:upper:]_')
-  echo "Setting $varname from $secret"
-  export "$varname=$(sed -z 's/\n/\\n/g' "$secret")"
-done
+. /load-secrets.sh
+load_secrets verbose
 
-echo "==== Setting OpenAI API Key ===="
-if [ -z "$OPENCLAW_WHISPER_API_KEY" -a -n "$OPENAI_API_KEY" ]; then
-  export OPENCLAW_WHISPER_API_KEY="$OPENAI_API_KEY"
-  echo "OPENCLAW_WHISPER_API_KEY set from OPENAI_API_KEY"
-fi
-
-echo "==== Setting Gemini API Key ===="
-if [ -z "$GEMINI_API_KEY" ] && [ -n "$GOOGLE_API_KEY" ]; then
-  export GEMINI_API_KEY="$GOOGLE_API_KEY"
-  echo "GEMINI_API_KEY set from GOOGLE_API_KEY"
-fi
+echo "==== Setting OpenAI and Gemini API Keys ===="
+derive_api_keys verbose
 
 echo "==== Setting SSH Authorized Key ===="
 if [ -z "$OPENCLAW_SANDBOX_SSH_PRIVATE_KEY" ]; then

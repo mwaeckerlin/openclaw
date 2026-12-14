@@ -24,4 +24,8 @@ jobs:
     permissions:
       actions: write
       contents: read
+    with:
+      # one job per range and architecture beside the build, each on the
+      # pushed images (tests/test-range.sh); TESTS.md derives the ranges
+      test-jobs: '["npm run test:range:contracts", "npm run test:range:ownership", "npm run test:range:image", "npm run test:range:tools", "npm run test:range:opencode", "npm run test:range:e2e", "npm run test:range:migration-2026.6.9", "npm run test:range:migration-2026.9.6", "npm run test:range:forward-auth-chromium", "npm run test:range:forward-auth-firefox"]'
     secrets: inherit

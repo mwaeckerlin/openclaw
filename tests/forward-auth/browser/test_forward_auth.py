@@ -1,0 +1,215 @@
+"""Sign-in through Traefik with forward auth to an Authentik outpost in front of
+the gateway in trusted-proxy mode.
+
+The browser signs in through Authentik's login flow. Traefik forwards
+X-authentik-username, X-authentik-groups and X-OpenClaw-Scopes, which a scope
+mapping of the proxy provider fills with OpenClaw's default operator scopes
+for every member of openclaw-users and adds operator.admin for the members of
+openclaw-admins, and sends no such header for anybody else. oc-admin is in
+both groups, oc-user and oc-guest in openclaw-users, oc-unmapped in
+openclaw-unmapped, which may use the application, and oc-other in none, so
+Authentik refuses oc-other the application. The gateway trusts Traefik and
+both MCP gateways by their addresses, takes the user from
+X-authentik-username, allows oc-admin, oc-user, oc-unmapped and the MCP
+gateway's own user, requires X-OpenClaw-Scopes, and approves new
+devices with every scope a group may get, which the cap of each request
+narrows. A second gateway with the same settings and no allow list, as
+production runs, gets the requests with the header X-E2E-Gateway: open."""
+import json
+
+import requests
+from playwright.sync_api import expect
+
+from conftest import (
+    AT_AUTHENTIK, COMPOSER, GATEWAY_DIRECT, INVOKE, MCP_REFUSED, OPENCLAW, REDIRECTS,
+    granted_scopes, mcp_call, mcp_text, paired_devices, result_text, sends_to_the_sign_in, sign_in_at_authentik,
+)
+
+ADMIN = "operator.admin"
+FORGED = {
+    "X-authentik-username": "oc-admin",
+    "X-authentik-groups": "openclaw-admins",
+    "X-OpenClaw-Scopes": "operator.admin",
+    "X-Forwarded-For": "203.0.113.7",
+}
+# the header Traefik routes to the gateway without an allow list by
+OPEN_GATEWAY = {"X-E2E-Gateway": "open"}
+# a call of the HTTP API that needs operator.admin: the kill of a session that
+# does not exist answers 404 to an administrator and 403 to everybody else
+ADMIN_CALL = f"{OPENCLAW}/sessions/agent:main:forward-auth-e2e-missing/kill"
+
+
+def test_the_control_ui_opens_without_a_token_prompt(control_ui):
+    ui = control_ui("oc-user")
+    ui.open()
+    # a user without operator.admin gets the chat
+    expect(ui.page.locator(COMPOSER)).to_be_visible(timeout=120_000)
+    expect(ui.page.locator("#login-gate-credential")).to_have_count(0)
+
+
+def test_the_browser_pairs_its_device_over_plain_http(control_ui):
+    paired_before = paired_devices()
+    ui = control_ui("oc-user")
+    hello = ui.open()
+    # plain http is no secure context
+    assert ui.page.evaluate("window.isSecureContext") is False
+    # a session without a device identity gets no scopes here, since the
+    # gateway grants no identityScopes; the scopes come from the paired device
+    assert hello["auth"]["scopes"], hello
+    paired_after = paired_devices()
+    assert len(paired_after) == len(paired_before) + 1, paired_after
+
+
+def test_a_member_of_the_admin_group_gets_operator_admin(control_ui):
+    hello = control_ui("oc-admin").open()
+    assert ADMIN in hello["auth"]["scopes"], hello
+
+
+def test_a_user_outside_the_admin_group_gets_no_operator_admin(control_ui):
+    hello = control_ui("oc-user").open()
+    scopes = hello["auth"]["scopes"]
+    assert scopes and ADMIN not in scopes, hello
+    assert "operator.write" in scopes, hello
+
+
+def test_the_grant_of_an_automatically_approved_device_follows_the_groups(control_ui):
+    # the grant automatic approval writes for a new device is narrowed by the
+    # scope cap of the request that paired it: the plain user's device holds
+    # no operator.admin, the administrator's device does
+    for username, admin in (("oc-user", False), ("oc-admin", True)):
+        before = paired_devices()
+        control_ui(username).open()
+        after = paired_devices()
+        new = [device for device_id, device in after.items() if device_id not in before]
+        assert len(new) == 1, f"{username}: {new}"
+        scopes = granted_scopes(new[0])
+        assert scopes, f"{username}: {new[0]}"
+        # the operator token of the device, as the token summary lists it
+        operator = [token for token in new[0]["tokens"] if token.get("role") == "operator"]
+        assert len(operator) == 1, f"{username}: {new[0]}"
+        assert (ADMIN in (operator[0].get("scopes") or [])) is admin, f"{username}: {new[0]}"
+        assert (ADMIN in scopes) is admin, f"{username}: {new[0]}"
+
+
+def test_a_browser_signed_in_through_traefik_gets_no_device_token(control_ui):
+    # OpenClaw 2026.12.10 issues no device token to a browser that signed in
+    # through the trusted proxy, so the browser holds no bearer that could
+    # outlast the scope cap of the proxy; the grant of its device is measured
+    # by the test before
+    for username in ("oc-user", "oc-admin"):
+        hello = control_ui(username).open()
+        assert hello["auth"].get("method") == "trusted-proxy", f"{username}: {hello['auth']}"
+        assert "deviceToken" not in hello["auth"] and "deviceTokens" not in hello["auth"], f"{username}: {hello['auth']}"
+
+
+def test_a_user_outside_the_admin_group_cannot_forge_operator_admin(control_ui):
+    # the path of a user with a scope mapping: the browser context sends the
+    # scope header of an administrator with every request, and the session
+    # keeps the scope cap of oc-user's groups. Whether the browser puts the
+    # header on the websocket upgrade is up to the engine; the removal of a
+    # forged header by Traefik is measured by the next test
+    hello = control_ui("oc-user", {"X-OpenClaw-Scopes": ADMIN, "X-authentik-groups": "openclaw-admins"}).open()
+    scopes = hello["auth"]["scopes"]
+    assert scopes and ADMIN not in scopes, hello
+
+
+def test_a_forged_scope_header_is_replaced_by_traefik(control_ui):
+    # oc-user sends the scope header of an administrator on a call that needs
+    # operator.admin; Traefik sets the header of the outpost's answer instead
+    for username, expected in (("oc-user", 403), ("oc-admin", 404)):
+        ui = control_ui(username)
+        ui.sign_in()
+        response = ui.context.request.post(ADMIN_CALL, headers={"X-OpenClaw-Scopes": ADMIN}, max_redirects=0)
+        assert response.status == expected, f"{username}: {response.status}: {response.text()[:500]}"
+
+
+def test_an_allowed_user_without_a_scope_header_is_refused_by_the_gateway(control_ui):
+    # oc-unmapped is an allowed user for whom the outpost sends no scope
+    # header, as for a provider without the scope mapping; the forged header of
+    # the browser is removed by Traefik, and the gateway requires the header.
+    # OpenClaw answers every such refusal with the same 401 body and no reason
+    # (sendUnauthorized), so the allow list of the stack, which holds
+    # oc-unmapped, leaves the missing header as the cause. The same holds for
+    # the gateway without an allow list, as production runs it, which Traefik
+    # sends the requests with OPEN_GATEWAY to
+    for gateway in ({}, OPEN_GATEWAY):
+        ui = control_ui("oc-unmapped")
+        ui.sign_in()
+        response = ui.context.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE, headers={"X-OpenClaw-Scopes": ADMIN, **gateway}, max_redirects=0)
+        assert response.status == 401, f"{gateway}: {response.status}: {response.text()[:500]}"
+        # the positive control: oc-user, whose groups the outpost sends, gets through
+        ui = control_ui("oc-user")
+        ui.sign_in()
+        response = ui.context.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE, headers={"X-OpenClaw-Scopes": ADMIN, **gateway}, max_redirects=0)
+        assert response.status == 200, f"{gateway}: {response.status}: {response.text()[:500]}"
+    # the requests with OPEN_GATEWAY reached the gateway without an allow list:
+    # oc-guest, whose groups the outpost sends and whom the allow list of the
+    # other gateway leaves out, gets through there alone
+    ui = control_ui("oc-guest")
+    ui.sign_in()
+    for gateway, expected in (({}, 401), (OPEN_GATEWAY, 200)):
+        response = ui.context.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE, headers=gateway, max_redirects=0)
+        assert response.status == expected, f"{gateway}: {response.status}: {response.text()[:500]}"
+
+
+def test_a_user_outside_the_application_is_refused_by_authentik(control_ui):
+    ui = control_ui("oc-other")
+    sign_in_at_authentik(ui.page, "oc-other")
+    # the access-denied stage of Authentik: an element of its own in earlier
+    # releases, the heading «Permission denied» in 2026.11.0
+    denied = ui.page.locator("ak-stage-access-denied").or_(ui.page.get_by_role("heading", name="Permission denied"))
+    expect(denied.first).to_be_visible()
+    expect(ui.page).to_have_url(AT_AUTHENTIK)
+    # the outpost holds no sign-in for oc-other and sends it to the sign-in again
+    response = ui.context.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE, max_redirects=0)
+    assert response.status in REDIRECTS, f"{response.status}: {response.text()[:500]}"
+    assert sends_to_the_sign_in(response.headers.get("location", "")), response.headers
+
+
+def test_forged_headers_without_a_sign_in_are_sent_to_the_sign_in_by_the_outpost():
+    # the wiring of the forward-auth middleware: without a sign-in no request
+    # reaches the gateway, whatever headers it carries; the outpost answers with
+    # a redirect to the start of the sign-in
+    response = requests.post(f"{OPENCLAW}/tools/invoke", json=INVOKE, headers=FORGED, allow_redirects=False, timeout=60)
+    assert response.status_code in REDIRECTS, f"{response.status_code}: {response.text[:500]}"
+    assert sends_to_the_sign_in(response.headers.get("Location", "")), dict(response.headers)
+
+
+def test_a_forged_user_header_through_traefik_is_replaced_by_the_signed_in_user(control_ui):
+    # oc-guest signs in at Authentik and is no allowed user; the forged oc-admin would be
+    ui = control_ui("oc-guest")
+    ui.sign_in()
+    response = ui.context.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE, headers=FORGED, max_redirects=0)
+    assert response.status == 401, f"{response.status}: {response.text()[:500]}"
+    # the positive control: oc-user, an allowed user, gets through with the same headers
+    ui = control_ui("oc-user")
+    ui.sign_in()
+    response = ui.context.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE, headers=FORGED, max_redirects=0)
+    assert response.status == 200, f"{response.status}: {response.text()[:500]}"
+
+
+def test_headers_from_an_address_outside_the_trusted_proxies_are_refused():
+    alone = {"X-authentik-username": "oc-admin", "X-OpenClaw-Scopes": "operator.admin"}
+    response = requests.post(f"{GATEWAY_DIRECT}/tools/invoke", json=INVOKE, headers=alone, timeout=60)
+    assert response.status_code == 401, f"{response.status_code}: {response.text[:500]}"
+    response = requests.post(f"{GATEWAY_DIRECT}/tools/invoke", json=INVOKE, headers=FORGED, timeout=60)
+    assert response.status_code == 403, f"{response.status_code}: {response.text[:500]}"
+    assert response.json()["error"]["type"] == "proxy_attribution_required", response.text[:500]
+
+
+def test_the_mcp_gateway_runs_openclaw_commands():
+    # an HTTP call of the gateway API and a websocket RPC, both signed in as trusted proxy
+    sessions = json.loads(mcp_text("openclaw_sessions_list"))
+    assert isinstance(sessions, (dict, list)), sessions
+    cron = json.loads(mcp_text("openclaw_cron_status"))
+    assert "enabled" in cron, cron
+
+
+def test_a_refusal_of_the_gateway_reaches_the_agent_as_the_error_of_its_command():
+    # the second MCP gateway signs in as oc-refused, a user the gateway does
+    # not allow: the gateway answers its call with 401, and the agent gets that
+    # refusal as the error of the command
+    result = mcp_call("openclaw_sessions_list", server=MCP_REFUSED)
+    text = result_text(result)
+    assert result.get("isError") is True, f"the refused call succeeded: {text[:500]}"
+    assert "Gateway request failed (401" in text, text[:500]

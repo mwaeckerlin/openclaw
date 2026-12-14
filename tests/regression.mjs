@@ -4,10 +4,13 @@
 // group builds the product of this checkout once more under the private tags
 // of its stack (tests/stack.sh), from the cache the build group filled. Up
 // to REGRESSION_WORKERS groups (default and maximum 2) run at the same time,
-// each on a compose project or container names of its own, and a second one starts
-// only while MemAvailable of /proc/meminfo stays at REGRESSION_MEMORY_RESERVE_GB
-// (default 8) or more after its need, the peak `docker stats --no-stream`
-// measured for it in an earlier run, else its estimate below.
+// each on a compose project or container names of its own. On a CI runner
+// (CI=true) one group runs at a time, because the second group is admitted
+// before the first one has taken its memory, and a runner of 16GB can lose
+// both to the OOM killer. A second group starts only while MemAvailable of
+// /proc/meminfo stays at REGRESSION_MEMORY_RESERVE_GB (default 8) or more
+// after its need, the peak `docker stats --no-stream` measured for it in an
+// earlier run, else its estimate below.
 //
 // The journal (REGRESSION_JOURNAL, default build/regression.json) records every
 // running group before it starts and its result, with the identity of the
@@ -41,6 +44,7 @@ const CASES = [
   { id: "ownership", script: "test:ownership", requires: [], stack: null, memoryGB: 0.5 },
   { id: "unprivileged", script: "test:unprivileged", requires: [], stack: null, memoryGB: 0.5 },
   { id: "runner", script: "test:runner", requires: [], stack: null, memoryGB: 0.5 },
+  { id: "pipeline", script: "test:pipeline", requires: [], stack: null, memoryGB: 0.5 },
   { id: "build", script: "build", requires: [], stack: null, memoryGB: 3 },
   { id: "image", script: "test:image", requires: ["build"], stack: "openclaw-gateway-image-test", memoryGB: 2 },
   { id: "migration", script: "test:migration", requires: ["build"], stack: "openclaw-state-migration-test", memoryGB: 2 },
@@ -50,13 +54,14 @@ const CASES = [
   { id: "hindsight", script: "test:hindsight", requires: ["build"], stack: "openclaw-hindsight-banks-test", memoryGB: 3 },
   { id: "subscription", script: "test:subscription", requires: ["build"], stack: "openclaw-subscription-e2e", memoryGB: 4 },
   { id: "oidc", script: "test:oidc", requires: ["build"], stack: "openclaw-oidc-e2e", memoryGB: 4 },
+  { id: "forward-auth", script: "test:forward-auth", requires: ["build"], stack: "openclaw-forward-auth-e2e", memoryGB: 5 },
   { id: "alert-network", script: "test:alert-network", requires: ["build"], stack: "openclaw-alert-network-test", memoryGB: 2 },
   { id: "stack", script: "test:stack", requires: ["build"], stack: "openclaw-stack-test", memoryGB: 2 },
 ];
 const IDS = CASES.map((c) => c.id);
 const JOURNAL = resolve(process.env.REGRESSION_JOURNAL?.trim() || "build/regression.json");
 const LOCK = `${JOURNAL}.lock`;
-const WORKERS = Math.min(2, Math.max(1, Number(process.env.REGRESSION_WORKERS || 2) || 2));
+const WORKERS = process.env.CI === "true" ? 1 : Math.min(2, Math.max(1, Number(process.env.REGRESSION_WORKERS || 2) || 2));
 const RESERVE_GB = Number(process.env.REGRESSION_MEMORY_RESERVE_GB || 8) || 8;
 // the memory of a running stack is sampled this often; a sample costs one docker call
 const SAMPLE_MS = 30_000;
