@@ -1,3 +1,9 @@
+- 2026-12-16 **1.1.21**
+    - The delegation test runs the cases of the simulated servers `tests/opencode-busy-server.cjs` and `tests/opencode-slow-wait.cjs` against a real OpenCode 2 server from the sandbox image, as hermes 1.0.19 does. `tests/opencode-slow-wait.cjs` is removed. `tests/opencode-busy-server.cjs` keeps the two cases that the real server cannot stage on demand: a run that ends in the millisecond of its prompt, and a run that stores a failed step and then answers. The maintainer decided for hermes that a scripted model with template answers stands in the place of a real model, because a small model answers unreliably, and this release applies that decision to openclaw. The scripted model, its proxy that holds, slows or fails a request on a mark in the prompt, and the second client of the session are copied from hermes 1.0.19.
+    - The delegation test also covers a request to the model that the server retries, a run that fails, and the server that answers the version question as OpenCode 1 does.
+    - The stack security test runs a cron agent turn whose tool runs in the sandbox. The scripted model calls `exec`, the command writes a new UUID into a file in the sandbox, and the run record of the job holds that UUID, which the model gets only from the tool result.
+    - The tests that used `tests/openai-stub.cjs` keep it. The maintainer's decision for hermes leaves out the real Ollama model for them.
+
 - 2026-12-14 **1.1.20**
     - The forward-auth test reads the answer to a forged user header through Traefik by its status line. In the arm64 Firefox job of the 1.1.19 pipeline the 401 of the gateway arrived, and Playwright then stopped with «aborted» because the chunked body of that refusal broke off, so the image was not published.
 

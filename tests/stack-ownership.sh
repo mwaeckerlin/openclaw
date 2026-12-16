@@ -1514,8 +1514,9 @@ for status in 1 0; do
     verdict=FAIL; [[ ${status} -eq 0 ]] && verdict=PASS
     _rule '--entrypoint opencode [^ ]+ --version$' "${status}" '1.2.3'
     _observe "delegation_version_ending_with_${status}_$(_ends "${verdict}")" opencode-delegation.sh "  ${verdict}  sandbox_has_opencode_client" ""
+    _rule 'OPENCLAW_OPENCODE_URL=http://[^ ]+-front:4096 .*--session ' "${status}" 'pong again\nOpenCode session: ses_probe'
     _rule 'OPENCLAW_OPENCODE_URL=http://[^ ]+-front:4096 ' "${status}" 'pong\nOpenCode session: ses_probe'
-    _rule '^logs [0-9a-f]{64}$' 0 'Reply again with exactly: pong'
+    _rule '^logs [0-9a-f]{64}$' 0 'ANSWER 200 /v1/chat/completions\nANSWER 200 POST /v1/chat/completions text "pong again"'
     _observe "delegation_answer_ending_with_${status}_$(_ends "${verdict}")" opencode-delegation.sh "  ${verdict}  task_delegated_and_answered" ""
     _rule 'OPENCLAW_OPENCODE_URL=http://[^ ]+-production:4096 ' "${status}" 'pong\nOpenCode session: ses_probe'
     _observe "delegation_to_the_production_server_ending_with_${status}_$(_ends "${verdict}")" opencode-delegation.sh "  ${verdict}  production_server_answers_the_delegation" ""

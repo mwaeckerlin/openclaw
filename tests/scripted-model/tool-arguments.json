@@ -1,0 +1,5 @@
+{
+  "glob": { "pattern": "*" },
+  "subagent": { "agent": "general", "description": "child", "prompt": "Reply with exactly: child answer" },
+  "exec": { "command": "cat /proc/sys/kernel/random/uuid | tee /tmp/openclaw-cron-tool" }
+}

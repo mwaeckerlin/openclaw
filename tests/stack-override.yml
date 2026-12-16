@@ -2,7 +2,9 @@
 # the images of this project derive from the ones the runner built from this
 # checkout under the private tags of the stack, under the compose project of the
 # checkout, every container, network and volume carries the owner of the
-# checkout, and the gateway publishes no host port.
+# checkout, and the gateway publishes no host port. The profile model adds the
+# scripted model of tests/stack-security.sh, the profile probe the container of
+# tests/alert-network.sh.
 x-labels: &labels
   claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
   openclaw.e2e-owner: ${E2E_OWNER:?run the stack through its runner in tests/}
@@ -41,6 +43,22 @@ services:
 
   mcp-github:
     labels: *labels
+
+  # the model of the gateway in tests/stack-security.sh, in the place of
+  # LiteLLM: the scripted model of tests/scripted-model, which answers from
+  # templates; built into its image, so it needs no mount
+  scripted-model:
+    labels: *labels
+    profiles: [model]
+    build:
+      context: tests/scripted-model
+      dockerfile_inline: |
+        FROM ${OPENCLAW_E2E_SANDBOX_IMAGE:?run the stack through its runner in tests/}
+        COPY . /scripted-model/
+    user: "65534:65534"
+    entrypoint: [node, /scripted-model/scripted-model.cjs]
+    networks:
+      - gateway-sandbox
 
   # the container of tests/alert-network-probe.mjs, alone in gateway-grafana as
   # Grafana and Alertmanager stand there; `compose run` starts it
