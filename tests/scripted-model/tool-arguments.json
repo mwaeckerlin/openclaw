@@ -1,5 +1,6 @@
 {
   "glob": { "pattern": "*" },
   "subagent": { "agent": "general", "description": "child", "prompt": "Reply with exactly: child answer" },
-  "exec": { "command": "cat /proc/sys/kernel/random/uuid | tee /tmp/openclaw-cron-tool" }
+  "exec": { "command": "mkdir -p umask-probe/exec && echo 'written by exec' > umask-probe/exec/written-by-exec.txt && cat /proc/sys/kernel/random/uuid | tee /tmp/openclaw-cron-tool" },
+  "write": { "path": "umask-probe/written-by-the-write-tool.txt", "content": "written by the write tool\n" }
 }

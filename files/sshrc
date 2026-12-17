@@ -1,0 +1,3 @@
+# sshd runs this file as the agent's user before the command of every SSH
+# session; what it prints to stdout would become part of the command's output
+/usr/local/bin/openclaw-workspace-modes >/dev/null

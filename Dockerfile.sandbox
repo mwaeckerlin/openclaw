@@ -14,6 +14,14 @@ ADD https://github.com/mwaeckerlin/ai-agent-skills.git#master:skills /app/skills
 COPY --from=mcp_gateway_skills /app/skills/openclaw-mcp-gateway /app/skills/openclaw-mcp-gateway
 COPY --from=mcp_github_skills /app/skills/mcp-github /app/skills/mcp-github
 COPY --from=mcp_gitea_skills /app/skills/mcp-gitea /app/skills/mcp-gitea
+ADD files/umask.sh /umask.sh
+# the group of OPENCLAW_WORKSPACE_GID on the workspace folders, before every
+# command of the agent
+COPY --chmod=0755 files/workspace-modes.sh /usr/local/bin/openclaw-workspace-modes
+COPY --chmod=0755 files/ssh-session.sh /usr/local/bin/openclaw-ssh-session
+COPY --chmod=0644 files/ssh-file-tool.py /usr/local/lib/openclaw-ssh-file-tool.py
+COPY --chmod=0644 files/sshrc /etc/ssh/sshrc
+COPY --chmod=0644 files/sshd-openclaw.conf /etc/ssh/sshd_config.d/openclaw.conf
 ADD files/sandbox-entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]
 

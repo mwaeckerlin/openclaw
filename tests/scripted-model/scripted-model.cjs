@@ -1,7 +1,8 @@
 // copied from hermes tests/scripted-model/scripted-model.cjs, 1.0.19, with the
-// files beside it; tool-arguments.json adds the call of the tool exec, with
-// which the cron agent turn of tests/stack-security.sh runs a command in the
-// sandbox, where this model stands in the place of LiteLLM, and a reply puts
+// files beside it; tool-arguments.json adds the calls of the tools exec and
+// write, with which the cron agent turns of tests/stack-security.sh run a
+// command and write a file in the sandbox, where this model stands in the
+// place of LiteLLM, and a reply puts
 // the text of the newest tool result where it says {tool result}
 // The model of the OpenCode servers in tests/opencode-delegation.sh and
 // tests/opencode-id-order.cjs. It answers from templates, so a run takes the

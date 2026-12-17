@@ -36,7 +36,8 @@ FORGED = {
 OPEN_GATEWAY = {"X-E2E-Gateway": "open"}
 # a call of the HTTP API that needs operator.admin: the kill of a session that
 # does not exist answers 404 to an administrator and 403 to everybody else
-ADMIN_CALL = f"{OPENCLAW}/sessions/agent:main:forward-auth-e2e-missing/kill"
+ADMIN_PATH = "/sessions/agent:main:forward-auth-e2e-missing/kill"
+ADMIN_CALL = f"{OPENCLAW}{ADMIN_PATH}"
 
 
 def test_the_control_ui_opens_without_a_token_prompt(control_ui):
@@ -91,15 +92,65 @@ def test_the_grant_of_an_automatically_approved_device_follows_the_groups(contro
         assert (ADMIN in scopes) is admin, f"{username}: {new[0]}"
 
 
-def test_a_browser_signed_in_through_traefik_gets_no_device_token(control_ui):
-    # OpenClaw 2026.12.10 issues no device token to a browser that signed in
-    # through the trusted proxy, so the browser holds no bearer that could
-    # outlast the scope cap of the proxy; the grant of its device is measured
-    # by the test before
+def test_the_device_token_of_a_browser_signed_in_through_traefik_stays_inside_the_scope_cap(control_ui):
+    # OpenClaw 2026.12.10 issued no device token to a browser that signed in
+    # through the trusted proxy. OpenClaw 2026.12.12 returns a personal device
+    # credential (docs/gateway/protocol/auth.md of the image), which the gateway
+    # in trusted-proxy mode takes only together with a trusted-proxy sign-in of
+    # the same user and narrows by X-OpenClaw-Scopes. The browser's bearer must
+    # grant nothing the scope cap of the proxy does not: outside the proxy, for
+    # another signed-in user, or for a user without a scope header. The grant
+    # of the device is measured by the test before
+    signed_in = {}
     for username in ("oc-user", "oc-admin"):
-        hello = control_ui(username).open()
-        assert hello["auth"].get("method") == "trusted-proxy", f"{username}: {hello['auth']}"
-        assert "deviceToken" not in hello["auth"] and "deviceTokens" not in hello["auth"], f"{username}: {hello['auth']}"
+        ui = control_ui(username)
+        hello = ui.open()
+        auth = hello["auth"]
+        assert auth.get("method") == "trusted-proxy", f"{username}: {auth}"
+        # extra tokens are the bootstrap handoff of a setup code, never a browser's
+        assert "deviceTokens" not in auth, f"{username}: {auth}"
+        signed_in[username] = (ui, auth.get("deviceToken"))
+
+    def bearer(token):
+        return {"Authorization": f"Bearer {token}"}
+
+    # a browser without a device token holds no bearer that could reach past
+    # the scope cap; the checks below run for every token the gateway issued
+    for username, (_, token) in signed_in.items():
+        if token:
+            # outside the trusted proxies the bearer alone signs nobody in,
+            # also with the scope header of an administrator
+            response = requests.post(f"{GATEWAY_DIRECT}{ADMIN_PATH}", json=INVOKE,
+                                     headers={**bearer(token), "X-OpenClaw-Scopes": ADMIN}, timeout=60)
+            assert response.status_code == 401, f"{username}: {response.status_code}: {response.text[:500]}"
+
+    user_ui, user_token = signed_in["oc-user"]
+    admin_ui, admin_token = signed_in["oc-admin"]
+    if user_token:
+        # oc-user's own bearer with the scope header of an administrator: Traefik
+        # sets the header of the outpost, and the call that needs operator.admin is refused
+        status, body = status_with_the_sign_in_of(user_ui, ADMIN_CALL, {**bearer(user_token), "X-OpenClaw-Scopes": ADMIN})
+        assert status == 403, f"oc-user with its own bearer: {status}: {body}"
+    if admin_token:
+        # the administrator's bearer in the session of oc-user grants no administration
+        status, body = status_with_the_sign_in_of(user_ui, ADMIN_CALL, bearer(admin_token))
+        assert status in (401, 403), f"oc-user with the bearer of oc-admin: {status}: {body}"
+        # nor in the session of oc-unmapped, for whom the outpost sends no scope header
+        unmapped = control_ui("oc-unmapped")
+        unmapped.sign_in()
+        status, body = status_with_the_sign_in_of(unmapped, ADMIN_CALL, bearer(admin_token))
+        assert status in (401, 403), f"oc-unmapped with the bearer of oc-admin: {status}: {body}"
+        # nor in the session of oc-guest at the gateway without an allow list
+        guest = control_ui("oc-guest")
+        guest.sign_in()
+        status, body = status_with_the_sign_in_of(guest, ADMIN_CALL, {**bearer(admin_token), **OPEN_GATEWAY})
+        assert status in (401, 403), f"oc-guest at the open gateway with the bearer of oc-admin: {status}: {body}"
+        # the control for the refusals above: ADMIN_CALL answers oc-admin on this
+        # path with 404 for the session that does not exist, so 401 and 403 there
+        # are refusals of the call. The trusted-proxy sign-in of oc-admin carries
+        # operator.admin by itself, so this proves nothing about the bearer
+        status, body = status_with_the_sign_in_of(admin_ui, ADMIN_CALL, bearer(admin_token))
+        assert status == 404, f"oc-admin on the path of the refusals above: {status}: {body}"
 
 
 def test_a_user_outside_the_admin_group_cannot_forge_operator_admin(control_ui):

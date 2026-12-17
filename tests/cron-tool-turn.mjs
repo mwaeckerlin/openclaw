@@ -2,13 +2,16 @@
 // container: the CLI of the gateway calls its Gateway RPC on loopback with the
 // token the container holds in OPENCLAW_GATEWAY_TOKEN.
 //
-//   add      creates a one-shot job that fires 15s from now and delivers
+//   add [<tool>]
+//            creates a one-shot job that fires 15s from now and delivers
 //            nowhere: an agent turn in an isolated session that may call the
-//            tool exec only. The scripted model of tests/scripted-model calls
-//            exec with the command of its tool-arguments.json, which writes a
-//            new UUID to /tmp/openclaw-cron-tool in the sandbox and prints it,
-//            and then replies with «cron tool turn done» and the tool result;
-//            prints `JOB <id> <time in ms>`
+//            tool <tool> only, exec by default. The scripted model of
+//            tests/scripted-model calls it with the arguments of its
+//            tool-arguments.json: exec runs a command that writes a new UUID
+//            to /tmp/openclaw-cron-tool in the sandbox and prints it, write
+//            writes a file into the workspace. Then the model replies with
+//            «cron tool turn done» and the tool result; prints
+//            `JOB <id> <time in ms>`
 //   check <id> <time in ms>
 //            reads the run history of the job every 2s until it has a finished
 //            run, for at most 300s, and prints `RUN <run record>` and
@@ -31,19 +34,20 @@ function rpc(method, params) {
   return JSON.parse(output.slice(output.indexOf("{"), output.lastIndexOf("}") + 1))
 }
 
-function add() {
+function add(tool = "exec") {
+  if (!/^\w+$/.test(tool)) throw new Error(`the tool must be a name: ${JSON.stringify(tool)}`)
   const atMs = Date.now() + 15_000
   const job = rpc("cron.add", {
-    name: "stack-security cron tool turn",
+    name: `stack-security cron tool turn ${tool}`,
     schedule: { kind: "at", at: new Date(atMs).toISOString() },
     sessionTarget: "isolated",
     wakeMode: "now",
     delivery: { mode: "none" },
     payload: {
       kind: "agentTurn",
-      message: "Use the exec tool once. Then reply with exactly: cron tool turn done {tool result}",
+      message: `Use the ${tool} tool once. Then reply with exactly: cron tool turn done {tool result}`,
       lightContext: true,
-      toolsAllow: ["exec"],
+      toolsAllow: [tool],
     },
   })
   if (!job?.id) throw new Error(`cron.add returned no job id: ${JSON.stringify(job)}`)
@@ -75,9 +79,9 @@ async function check(id, atMs) {
 }
 
 try {
-  if (action === "add" && args.length === 0) add()
+  if (action === "add" && args.length <= 1) add(...args)
   else if (action === "check" && args.length === 2) await check(...args)
-  else throw new Error(`usage: add | check <id> <time in ms>; got ${JSON.stringify(process.argv.slice(1))}`)
+  else throw new Error(`usage: add [<tool>] | check <id> <time in ms>; got ${JSON.stringify(process.argv.slice(1))}`)
   process.exit(0)
 } catch (error) {
   console.log(`FAIL ${action ?? "call"}: ${error?.message ?? error}`)

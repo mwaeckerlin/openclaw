@@ -10,6 +10,7 @@ RUN install -d -m 700 /home/node/.ssh
 RUN install -d -m 755 /app/skills/ssh-sandbox /app/skills/openclaw-mcp-gateway /app/skills/opencode-delegation
 ADD files/gateway-entrypoint.sh /entrypoint.sh
 ADD files/load-secrets.sh /load-secrets.sh
+ADD files/umask.sh /umask.sh
 # the openclaw command with the Docker secrets, also under `docker exec`;
 # /home/node/.local/bin stands first in PATH of the official image, and node
 # creates it, so ~/.local stays the user's

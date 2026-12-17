@@ -26,6 +26,9 @@ services:
       OPENCLAW_WHISPER_API_KEY:
       OVERWRITE_CONFIG:
       OPENCLAW_STATE_DIR:
+      # umask of OpenClaw, such as 0007 for files the group of the workspace
+      # reads and writes; set it on the sandbox too; empty: the image default
+      OPENCLAW_UMASK:
       # Feature enablement + API Keys
       OPENCLAW_ELEVENLABS_API_KEY:
       OPENCLAW_NOTION_API_KEY:
@@ -307,6 +310,12 @@ services:
       # hub version, per the family convention
     environment:
       OPENCLAW_SANDBOX_SSH_PUBLIC_KEY:
+      # umask of the agent's SSH sessions, such as 0007 for files the group of
+      # the workspace reads and writes; empty: the image default
+      OPENCLAW_UMASK:
+      # group id, such as 500, that gets the workspace folders with mode 2770,
+      # so its members read and write the agent's files; empty: OpenClaw's modes
+      OPENCLAW_WORKSPACE_GID:
       DOCKER_HOST: tcp://openclaw-dind:2375
       OPENCLAW_MCP_GATEWAY_URL: http://openclaw-mcp-gateway:4000
       MCP_GITHUB_URL: http://mcp-github:4000

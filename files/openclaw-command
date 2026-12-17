@@ -4,8 +4,11 @@
 # secrets and the keys that the entrypoint exports, so the command sets them
 # the same way before it runs OpenClaw: the variables openclaw.json names,
 # such as the gateway password for `openclaw devices remove` in trusted-proxy
-# mode, resolve inside the container as they do in the gateway.
+# mode, resolve inside the container as they do in the gateway. It also takes
+# the umask of OPENCLAW_UMASK, as the gateway does.
 . /load-secrets.sh
 load_secrets
 derive_api_keys
+. /umask.sh
+apply_umask || exit 1
 exec node /app/openclaw.mjs "$@"

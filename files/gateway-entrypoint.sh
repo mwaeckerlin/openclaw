@@ -1,4 +1,7 @@
 #!/bin/sh -e
+. /umask.sh
+check_umask || exit 1
+
 echo "==== Setting All Secrets ===="
 . /load-secrets.sh
 load_secrets verbose
@@ -371,4 +374,7 @@ if [ -n "$PLUGINS" ]; then
 fi
 
 echo "==== Starting OpenClaw Gateway ===="
+# OPENCLAW_UMASK for OpenClaw and everything it starts; the files written above,
+# such as openclaw.json and the SSH key, keep the default of the image
+apply_umask
 exec "$@"
