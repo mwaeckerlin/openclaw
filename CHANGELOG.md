@@ -1,3 +1,6 @@
+- 2026-12-23 **1.1.24**
+    - OpenClaw 2026.12.18 shows the heading "Proxy sign-in failed" where it showed "Proxy authentication required" when the gateway refuses a user signed in through the proxy (openclaw/openclaw#223048). The OIDC test of a signed-in user outside the allowed users waited for the old text, so every scheduled pipeline since 2026-12-22 19:17 UTC failed in both e2e jobs. The test now waits for the new heading. The gateway still refuses that user, and the HTTP API still answers 401.
+
 - 2026-12-17 **1.1.23**
     - The forward-auth test of the browser's device token expected 403 for `oc-user`'s own token through the proxy on the session kill, which needs `operator.admin`. OpenClaw 2026.12.14 refuses a personal device token with 401 on every HTTP route that takes no device token, before it looks at the user or the scopes (`src/gateway/http-auth-utils.ts:649-659`), and the session kill takes none, so the 1.1.22 pipeline failed. The test now expects 401 for every token on that call, also for `oc-admin`'s own, and shows with the same call without a token that `oc-user` gets 403 and `oc-admin` 404, so the 401 is the refusal of the token.
 

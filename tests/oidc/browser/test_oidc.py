@@ -37,7 +37,7 @@ def test_the_gateway_api_takes_the_signed_in_user(page: Page):
 
 def test_a_signed_in_user_outside_the_allowed_users_is_refused(page: Page):
     sign_in(page, "oc-other")
-    expect(page.get_by_text("Proxy authentication required")).to_be_visible(timeout=120_000)
+    expect(page.get_by_role("heading", name="Proxy sign-in failed", exact=True)).to_be_visible(timeout=120_000)
     expect(page.locator(COMPOSER)).to_have_count(0)
     response = page.request.post(f"{OPENCLAW}/tools/invoke", data=INVOKE)
     assert response.status == 401, f"{response.status}: {response.text()[:500]}"
